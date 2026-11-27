@@ -724,6 +724,7 @@
           <p class="note warn hidden" id="scanError" role="alert"></p>
           <div id="scanReview" class="hidden">
             <h3 class="scan-subhead">Review the invoice</h3>
+            <p class="sub hidden" id="scanCaseTotal" style="font-weight:600;"></p>
             <p class="sub">Check each line against the invoice — fix the product or the number of boxes where the read is wrong. Lines with no product picked, or no quantity, are skipped. Nothing is recorded until you tap <b>Record all</b>.</p>
             <div class="scan-sup-row">
               <label for="scanSupplier">Supplier on this invoice</label>
@@ -2330,7 +2331,8 @@
         chs: "cheese", mozz: "mozzarella", tndln: "tenders", tndl: "tenders",
         fritr: "fried", btrd: "breaded", stufd: "stuffed", crm: "cream",
         ppr: "bites", jcp: "jalapeno", jlp: "jalapeno", wht: "white",
-        slcd: "sliced", ckd: "cooked", sknls: "skinless", pln: "plain", bkd: "baked"
+        slcd: "sliced", ckd: "cooked", sknls: "skinless", pln: "plain", bkd: "baked",
+        buttery: "butter"
       };
       function scanExpandTokens(s) {
         var out = [];
@@ -2405,19 +2407,45 @@
       // Pretzel Bites — confirmed against the real invoice — so it
       // defaults to that; like every match it can still be changed on
       // the review screen.
-      function scanKeywordMatch(set, pool) {
+      function scanKeywordMatch(set, pool, sizeSet) {
         function has(a, b, c) {
           if (!set[a] || !set[b]) return false;
           return c === undefined || !!set[c];
         }
         var name = null;
-        if (set["pretzel"]) name = "Pretzel Bites";
-        else if (has("bun", "hot", "dog")) name = "Hot Dog Buns";
-        else if (has("hot", "dog")) name = "Hot Dogs";
-        else if (set["mac"] && (set["chs"] || set["cheese"])) name = "Mac N Cheese Bites";
-        else if (set["mozz"] && set["stick"]) name = "Mozzarella Sticks";
-        else if ((set["tndln"] || set["tndl"] || set["tender"]) && set["chicken"]) name = "Chicken Tenders";
-        else if ((set["crm"] && set["chs"]) || (set["chs"] && set["stufd"])) name = "Jalapeno Poppers";
+        // Vistar cup and tub sizes, from the count sheet (cups: Kid's
+        // 16oz, Small 22oz, Medium 32oz, Large 44oz; tubs: Value 46oz,
+        // Small 85oz, Medium 130oz, Large 170oz). sizeSet holds the
+        // line's tokens with "44 oz" already normalised to "44oz".
+        if (set["cup"] && sizeSet) {
+          if (sizeSet["16oz"]) name = "Kid's Drink Cups";
+          else if (sizeSet["22oz"]) name = "Small Drink Cups";
+          else if (sizeSet["32oz"]) name = "Medium Drink Cups";
+          else if (sizeSet["44oz"]) name = "Large Drink Cups";
+        }
+        if (!name && set["tub"] && sizeSet) {
+          if (sizeSet["46oz"]) name = "Value Tubs";
+          else if (sizeSet["85oz"]) name = "Small Tubs";
+          else if (sizeSet["130oz"]) name = "Medium Tubs";
+          else if (sizeSet["170oz"]) name = "Large Tubs";
+        }
+        if (!name) {
+          if (set["pretzel"]) name = "Pretzel Bites";
+          else if (has("bun", "hot", "dog")) name = "Hot Dog Buns";
+          else if (has("hot", "dog")) name = "Hot Dogs";
+          else if (set["mac"] && (set["chs"] || set["cheese"])) name = "Mac N Cheese Bites";
+          else if (set["mozz"] && set["stick"]) name = "Mozzarella Sticks";
+          else if ((set["tndln"] || set["tndl"] || set["tender"]) && set["chicken"]) name = "Chicken Tenders";
+          else if ((set["crm"] && set["chs"]) || (set["chs"] && set["stufd"])) name = "Jalapeno Poppers";
+          // Vistar descriptions. "Cleaner Inside Kettle" deliberately
+          // has NO rule: kettle cleaners were removed from the app
+          // pending the future ProStar guide, so that line stays
+          // unmatched for the user to dismiss on the review screen.
+          else if (set["topping"] && (set["butter"] || set["buttery"])) name = "Butter Topping";
+          else if (set["popcorn"] && set["platinum"] && (set["preferred"] || set["preferrd"] || set["premium"])) name = "Popcorn Seed";
+          else if ((set["chip"] && set["tortilla"]) || (set["tortilla"] && set["corn"])) name = "Nacho Chips";
+          else if (set["starburst"] && (set["mini"] || set["minis"])) name = "Starburst Minis Original";
+        }
         if (!name) return null;
         for (var i = 0; i < pool.length; i++) if (pool[i].name === name) return pool[i];
         return null;
@@ -2427,7 +2455,11 @@
         var lineNorm = scanNorm(line);
         var rawSet = {};
         scanTokens(line).forEach(function (t) { rawSet[t] = true; });
-        var kw = scanKeywordMatch(rawSet, pool);
+        // Size tokens for the cup/tub rules: "44 oz" is normalised to
+        // "44oz" (space between the digits and "oz" removed) first.
+        var sizeSet = {};
+        scanNorm(line).replace(/(\d+)\s+oz/g, "$1oz").split(" ").forEach(function (t) { if (t) sizeSet[t] = true; });
+        var kw = scanKeywordMatch(rawSet, pool, sizeSet);
         if (kw) return kw;
         var set = {};
         scanExpandTokens(line).forEach(function (t) { set[t] = true; });
@@ -2444,45 +2476,54 @@
         return null;
       }
 
-      // The quantity on an invoice line, read left to right. A US Foods
-      // line starts with two small integers — ordered qty, then shipped
-      // qty — before "CS", a 7-digit product number, the description, a
-      // fractional pack size (8/12/1.7 OZ, 4/3 LB), a 4-decimal unit
-      // price and a 2-decimal extended price, none of which are the
-      // quantity. So: collect the standalone whole-number tokens,
-      // skipping anything that is part of a fraction (touches a "/"),
-      // anything with a decimal point (prices, pack weights like 1.7),
-      // anything $-prefixed, any 5+-digit token (product codes), and
-      // any number in the matched product's own name (the 500 in
-      // "Heinz Ketchup (500)"). With two or more survivors the SECOND
-      // is the shipped qty — ordered and shipped are usually equal and
-      // shipped is the truth; with one, that one; with none, null.
-      // Other suppliers still work: a qty-first line like
-      // "2 M&M PEANUTS 24/CS" yields 2 (the 24 is a fraction part).
+      // The quantity on an invoice line: the leading run of standalone
+      // whole-number tokens at the very start of the line. Strip
+      // leading punctuation/spaces, then take consecutive standalone
+      // integers until the first token that isn't one. US Foods lines
+      // lead with ordered + shipped ("1 1 CS 1054265 ..." → shipped 1);
+      // Vistar lines lead with line number + ordered + shipped
+      // ("1 4 4 CS GRE10257 ..." → shipped 4, "4 1 0 CS CTL55260 ..."
+      // → shipped 0, which Record all then skips). With 2 or more
+      // numbers the LAST of the run is the shipped qty. With exactly 1,
+      // it counts only when the line carries a CS or EA unit token —
+      // a qty-first line like "2 M&M PEANUTS 24/CS" yields 2 — and
+      // with no leading run the answer is null: the rest of the line is
+      // NEVER scanned for a number, because a wrong number is worse
+      // than a blank qty box the user can fill in. (Garbled OCR like
+      // Vistar's tubs line, "4 if desfenssoen ...", leaves a run of
+      // just [4] with no CS/EA token in the line, so it yields null —
+      // never a guessed quantity.) Within the run, the exclusions
+      // still apply and end the run: fraction parts (4/3 LB), decimals
+      // (27.8900, 1.7), $-prices, 5+-digit tokens (product codes), and
+      // numbers from the matched product's own name (the 500 in
+      // "Heinz Ketchup (500)"). A trailing dot after a whole number is
+      // dot-matrix print noise, not a decimal.
       function scanQty(line, entry) {
         var nameNums = {};
         (scanNorm(entry ? entry.name : "").match(/\d+/g) || []).forEach(function (n) { nameNums[n] = true; });
-        var ints = [];
-        var toks = (line || "").split(/\s+/);
+        var cleaned = (line || "").replace(/^[\s\|\(\)\[\]\{\}\-\*\#\.\,;:'"]+/, "");
+        var toks = cleaned.split(/\s+/);
+        var run = [];
         for (var i = 0; i < toks.length; i++) {
           var t = toks[i];
           if (!t) continue;
-          if (t.indexOf("$") !== -1) continue;
-          if (t.indexOf("/") !== -1) continue;
-          // Decimals are prices and pack weights; a trailing dot after
-          // a whole number is dot-matrix print noise, not a decimal.
-          if (t.indexOf(".") !== -1 && !/^\d+\.$/.test(t)) continue;
-          var m = t.match(/^[^0-9]*(\d+)[^0-9]*$/);
-          if (!m) continue;
+          if (t.indexOf("$") !== -1) break;
+          if (t.indexOf("/") !== -1) break;
+          if (t.indexOf(".") !== -1 && !/^\d+\.$/.test(t)) break;
+          // Standalone = digits only, wrapped at most in punctuation —
+          // no letters (a token like "1CS" or "GRE10257" ends the run).
+          if (!/^[^\w]*\d+[^\w]*$/.test(t)) break;
+          var m = t.match(/(\d+)/);
+          if (!m) break;
           var raw = m[1];
-          if (raw.length >= 5) continue;
-          if (nameNums[raw]) continue;
-          var val = parseInt(raw, 10);
-          if (!(val > 0)) continue;
-          ints.push(val);
+          if (raw.length >= 5) break;
+          if (nameNums[raw]) break;
+          run.push(parseInt(raw, 10));
         }
-        if (ints.length >= 2) return ints[1];
-        if (ints.length === 1) return ints[0];
+        if (run.length >= 2) return run[run.length - 1];
+        if (run.length === 1) {
+          return /\b(CS|EA)\b/i.test(line || "") ? run[0] : null;
+        }
         return null;
       }
 
@@ -2500,6 +2541,14 @@
         // ("… Product Number …"), the storage-location recap and the
         // shipping-estimate footer never become review rows.
         if (/pieces ordered|pieces shipped|items shipped|product total|storage location|invoice summary|product number|estimate at time of shipping|shipfrm|pyttrms/.test(n)) return true;
+        // Vistar charges, headers and footer: the fuel-charge lines
+        // (printed and OCR-garbled alike), the finance-charge terms,
+        // the signature block, the column-header labels, the bare
+        // INVOICE title, and the footer piece tallies ("Case 28",
+        // "Other 0" on their own) never become review rows.
+        if (/fuel charge|fuel chg|finance charge|received by|item number|item description|ship date|bol number/.test(n)) return true;
+        if (n === "invoice") return true;
+        if (/^case \d+$/.test(n) || /^other \d+$/.test(n)) return true;
         return false;
       }
 
@@ -2535,7 +2584,7 @@
         return "cases";
       }
 
-      var scanState = { file: null, url: null, rows: [], supplier: recvSupplier, reading: false };
+      var scanState = { file: null, url: null, rows: [], supplier: recvSupplier, reading: false, invoiceCaseTotal: null };
 
       function scanEl(id) { return document.getElementById(id); }
       function scanShowError(msg) {
@@ -2547,7 +2596,10 @@
       function discardScan() {
         scanState.file = null;
         scanState.rows = [];
+        scanState.invoiceCaseTotal = null;
         scanState.reading = false;
+        var ct0 = scanEl("scanCaseTotal");
+        if (ct0) ct0.classList.add("hidden");
         if (scanState.url) { URL.revokeObjectURL(scanState.url); scanState.url = null; }
         scanEl("scanFile").value = "";
         scanEl("scanPhotoWrap").classList.add("hidden");
@@ -2596,6 +2648,28 @@
         return c.desc + " = +" + fmt(c.delta) + " " + scanUnitWord(entry.kind);
       }
 
+      // The case-total checksum line under the review heading:
+      // display-only, never blocks recording. It exists because a
+      // real Vistar read missed an entire line — the scanned rows
+      // added up to 24 against the invoice's own total of 28, and
+      // that gap has to be visible on the review screen.
+      function updateScanCaseTotal() {
+        var el = scanEl("scanCaseTotal");
+        if (!el) return;
+        if (scanState.invoiceCaseTotal === null || scanState.invoiceCaseTotal === undefined) {
+          el.classList.add("hidden");
+          el.textContent = "";
+          return;
+        }
+        var sum = 0;
+        scanState.rows.forEach(function (r) {
+          var q = parseFloat(r.qty);
+          if (q > 0) sum += q;
+        });
+        el.textContent = "Invoice total: " + scanState.invoiceCaseTotal + " cases · Scanned rows add up to " + fmt(sum) + " cases";
+        el.classList.remove("hidden");
+      }
+
       function renderScanReview() {
         var matchedBox = scanEl("scanRows");
         var unmatchedBox = scanEl("scanUnmatched");
@@ -2610,6 +2684,7 @@
         scanEl("scanSupplier").innerHTML = scanSupplierOptions(scanState.supplier);
         scanEl("scanReview").classList.remove("hidden");
         document.getElementById("receiveView").classList.add("scan-reviewing");
+        updateScanCaseTotal();
         bindScanReview();
       }
 
@@ -2634,6 +2709,7 @@
               row.qty = qty.value === "" ? null : parseFloat(qty.value);
               if (row.qty !== null && (isNaN(row.qty) || row.qty < 0)) row.qty = null;
               rowEl.querySelector(".scan-preview").textContent = scanPreviewText(row);
+              updateScanCaseTotal();
             });
             rowEl.querySelector(".scan-remove").addEventListener("click", function () {
               scanState.rows.splice(idx, 1);
@@ -2644,6 +2720,16 @@
       }
 
       function parseScanText(text) {
+        // Case-total checksum, read from the FULL text before any
+        // noise filtering: a footer line that is only "Case <number>"
+        // (the Vistar footer piece tally) is the invoice's own case
+        // total, kept so the review screen can show when the scanned
+        // rows don't add up to it — e.g. a line the reader missed.
+        scanState.invoiceCaseTotal = null;
+        (text || "").split(/\r?\n/).forEach(function (l) {
+          var m = l.trim().match(/^case\s+(\d+)$/i);
+          if (m) scanState.invoiceCaseTotal = parseInt(m[1], 10);
+        });
         var detected = scanDetectSupplier(text);
         scanState.supplier = detected || recvSupplier;
         var pool = scanPool(scanState.supplier);
@@ -2824,6 +2910,7 @@
         scanState.file = f;
         scanState.url = URL.createObjectURL(f);
         scanState.rows = [];
+        scanState.invoiceCaseTotal = null;
         scanEl("scanReview").classList.add("hidden");
         document.getElementById("receiveView").classList.remove("scan-reviewing");
         scanShowError("");
