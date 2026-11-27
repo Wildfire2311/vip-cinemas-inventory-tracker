@@ -422,6 +422,82 @@
         padding: 10px 12px; margin-bottom: 8px; box-shadow: var(--shadow);
       }
 
+      /* Invoice scanner (Receive view) */
+      .scan-panel {
+        margin-top: 16px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px;
+        box-shadow: var(--shadow);
+      }
+      .scan-panel h2 {
+        font-family: "Barlow Condensed", sans-serif;
+        font-size: 22px;
+        text-transform: uppercase;
+        margin: 0 0 6px;
+      }
+      .scan-photo {
+        display: block; width: 100%; max-height: 280px; object-fit: contain;
+        background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+        margin-top: 12px;
+      }
+      .scan-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      .scan-actions .btn { flex: 1; min-width: 140px; }
+      .scan-progress { margin-top: 12px; }
+      .scan-progress .track {
+        height: 10px; border-radius: 999px; background: var(--surface-2);
+        border: 1px solid var(--line); overflow: hidden;
+      }
+      .scan-progress .fill {
+        height: 100%; width: 0%; background: var(--accent);
+        transition: width .2s;
+      }
+      .scan-progress .status { font-size: 14px; color: var(--ink-soft); margin-top: 6px; }
+      .scan-sup-row { margin: 12px 0 4px; }
+      .scan-sup-row label {
+        display: block; font-size: 12px; font-weight: 700;
+        text-transform: uppercase; letter-spacing: .07em;
+        color: var(--ink-soft); margin-bottom: 3px;
+      }
+      .scan-select {
+        width: 100%; min-height: 44px; padding: 6px 10px;
+        border: 1px solid var(--line); border-radius: 9px;
+        background: var(--bg); color: var(--ink); font-size: 16px;
+      }
+      .scan-row {
+        border: 1px solid var(--line); border-radius: 10px;
+        padding: 10px; margin-top: 10px; background: var(--bg);
+      }
+      .scan-row .scan-line2 { display: flex; gap: 8px; margin-top: 8px; align-items: flex-end; }
+      .scan-row .scan-qty { flex: 0 0 110px; }
+      .scan-row .scan-qty label {
+        display: block; font-size: 12px; font-weight: 700;
+        text-transform: uppercase; letter-spacing: .07em;
+        color: var(--ink-soft); margin-bottom: 3px;
+      }
+      .scan-row .scan-qty input {
+        width: 100%; min-height: 44px; text-align: center; font-size: 17px; font-weight: 600;
+        border: 1px solid var(--line); border-radius: 9px;
+        background: var(--surface); color: var(--ink); padding: 4px;
+      }
+      .scan-preview { flex: 1; font-size: 15px; font-weight: 600; color: var(--ink); padding-bottom: 10px; }
+      .scan-raw { font-size: 13px; color: var(--ink-soft); margin-top: 8px; word-break: break-word; }
+      .scan-raw b { color: var(--ink-soft); font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .06em; }
+      .scan-remove {
+        margin-top: 8px; background: none; border: 0; color: var(--ink-soft);
+        font-size: 14px; font-weight: 600; cursor: pointer; padding: 4px 0; min-height: 32px;
+        text-decoration: underline;
+      }
+      .scan-subhead {
+        font-family: "Barlow Condensed", sans-serif; font-size: 20px;
+        text-transform: uppercase; margin: 18px 0 0;
+      }
+      /* While a scan review is open it replaces the receive product list */
+      #receiveView.scan-reviewing #recvCatalog,
+      #receiveView.scan-reviewing #recvLogWrap,
+      #receiveView.scan-reviewing .settings { display: none; }
+
       /* Order view */
       #orderView { display: none; }
       body.show-order #orderView { display: block; }
@@ -625,6 +701,45 @@
         </div>
 
         <p class="sub" style="margin-top:14px;">When a delivery arrives, enter what came in — in the same units as counting — and tap <b>Record received</b>. What you enter is logged here, with a running received total for each product. Receiving stays on this page only — it doesn't change the order guide or the counts. Receipts are saved automatically on this device, like everything else in the app — they stay until you clear them below.</p>
+
+        <div class="scan-panel" id="scanPanel">
+          <h2>Scan an invoice</h2>
+          <p class="sub">Take a photo of the delivery invoice — Vistar, ICEE, Pepsi, US Foods, any of them — and the app reads the lines and matches them to products for you to check. The photo is read right here on this phone and never leaves it. The first read needs an internet connection to fetch the reader. Nothing is recorded until you review the lines and tap <b>Record all</b>.</p>
+          <div class="scan-actions">
+            <button type="button" class="btn primary" id="scanBtn">Scan invoice</button>
+          </div>
+          <input type="file" id="scanFile" accept="image/*" capture="environment" class="hidden" aria-label="Invoice photo" />
+          <div id="scanPhotoWrap" class="hidden">
+            <img class="scan-photo" id="scanPhoto" alt="Photo of the invoice to read" />
+            <div class="scan-actions">
+              <button type="button" class="btn primary" id="scanRead">Read invoice</button>
+              <button type="button" class="btn ghost" id="scanRetake">Different photo</button>
+            </div>
+          </div>
+          <div class="scan-progress hidden" id="scanProgress">
+            <div class="track"><div class="fill" id="scanProgressFill"></div></div>
+            <div class="status" id="scanProgressText">Getting the reader ready…</div>
+          </div>
+          <p class="note warn hidden" id="scanError" role="alert"></p>
+          <div id="scanReview" class="hidden">
+            <h3 class="scan-subhead">Review the invoice</h3>
+            <p class="sub">Check each line against the invoice — fix the product or the number of boxes where the read is wrong. Lines with no product picked, or no quantity, are skipped. Nothing is recorded until you tap <b>Record all</b>.</p>
+            <div class="scan-sup-row">
+              <label for="scanSupplier">Supplier on this invoice</label>
+              <select class="scan-select" id="scanSupplier"></select>
+            </div>
+            <div id="scanRows"></div>
+            <div id="scanUnmatchedWrap" class="hidden">
+              <h3 class="scan-subhead">Couldn't match these lines</h3>
+              <p class="sub">Pick the product each line belongs to, or remove the line if it isn't a product.</p>
+              <div id="scanUnmatched"></div>
+            </div>
+            <div class="scan-actions">
+              <button type="button" class="btn primary" id="scanRecord">Record all</button>
+              <button type="button" class="btn ghost" id="scanDiscard">Discard</button>
+            </div>
+          </div>
+        </div>
 
         <div id="recvLogWrap" class="hidden">
           <h2 class="order-cat" style="margin-top:20px;">Received</h2>
@@ -2182,6 +2297,423 @@
         });
       });
 
+      // ---- Invoice scanner (Receive view) --------------------------------
+      // Point the camera at a delivery invoice (any supplier) and the app
+      // reads it on this phone with Tesseract.js, loaded from the CDN only
+      // when a scan runs — the photo itself never leaves the device. The
+      // read lines are matched against the receive catalog and shown for
+      // review; NOTHING is recorded until "Record all" is tapped, and
+      // recording goes through the same recvCalc conversions and recvLog
+      // entry shape as manual entry. Scan state is session-only: it is
+      // never saved, and leaving the Receive tab discards it (see the
+      // discardScan call in setView).
+      var TESS_SCRIPT = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js";
+      var TESS_WORKER = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js";
+      var TESS_CORE = "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0";
+      var TESS_LANG = "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int";
+
+      function scanNorm(s) {
+        return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+      }
+      function scanTokenKey(w) { return w.length > 3 ? w.replace(/s$/, "") : w; }
+      function scanTokens(s) {
+        return scanNorm(s).split(" ").filter(function (w) { return w && !/^\d+$/.test(w); }).map(scanTokenKey);
+      }
+
+      // The match catalog: every receive row (order-guide products plus
+      // the Fruit Punch BIB receive-only entry) plus the count-only items
+      // that have no receive row of their own. Count-only entries carry
+      // no supplier, so they are candidates under every supplier.
+      var scanExtras = [];
+      (function () {
+        var seen = {};
+        recvItems.forEach(function (r) { seen[scanNorm(r.name)] = true; });
+        countItems.forEach(function (it) {
+          if (it.order !== null || seen[scanNorm(it.name)]) return;
+          seen[scanNorm(it.name)] = true;
+          scanExtras.push({
+            pid: it.id, name: it.name, cat: it.cat, supplier: null,
+            kind: it.type === "hot" ? "hot" : "each",
+            perBox: it.perBox, perSleeve: it.perSleeve, noSleeve: !!it.noSleeve,
+            gal: null, divisor: null, portionsPer: null, convNote: null
+          });
+        });
+        monthItems.forEach(function (it) {
+          if (it.order !== null || seen[scanNorm(it.name)]) return;
+          seen[scanNorm(it.name)] = true;
+          scanExtras.push({
+            pid: it.id, name: it.name, cat: it.cat, supplier: null,
+            kind: it.kind === "bib" ? "bib" : (it.kind === "supply" ? "supply" : (it.kind === "hot" ? "hot" : "each")),
+            perBox: it.perBox, perSleeve: it.perSleeve, noSleeve: !!it.noSleeve,
+            gal: it.gal || null, divisor: it.divisor || null,
+            portionsPer: it.portionsPer || null, convNote: it.convNote || null
+          });
+        });
+      })();
+      var scanCatalog = recvItems.concat(scanExtras);
+
+      function findScanEntry(pid) {
+        for (var i = 0; i < scanCatalog.length; i++) if (scanCatalog[i].pid === pid) return scanCatalog[i];
+        return null;
+      }
+      function scanPool(supplier) {
+        return scanCatalog.filter(function (e) { return e.supplier === supplier || e.supplier === null; });
+      }
+
+      // Score a line against one product: the share of the product's name
+      // words that appear in the line. A full name appearing verbatim in
+      // the line is a certain match.
+      function scanScore(lineNorm, lineTokenSet, entry) {
+        if (lineNorm.indexOf(scanNorm(entry.name)) !== -1) return 1;
+        var toks = scanTokens(entry.name);
+        if (!toks.length) return 0;
+        var hit = 0;
+        toks.forEach(function (t) { if (lineTokenSet[t]) hit++; });
+        return hit / toks.length;
+      }
+      function scanBestMatch(line, pool) {
+        var lineNorm = scanNorm(line);
+        var set = {};
+        scanTokens(line).forEach(function (t) { set[t] = true; });
+        var best = null, bestScore = 0, bestHit = 0;
+        pool.forEach(function (e) {
+          var s = scanScore(lineNorm, set, e);
+          var toks = scanTokens(e.name);
+          var hit = Math.round(s * toks.length);
+          if (s > bestScore || (s === bestScore && hit > bestHit)) { best = e; bestScore = s; bestHit = hit; }
+        });
+        // Conservative: at least 60% of the product's name words must be
+        // in the line, or the line stays unmatched for the user to map.
+        if (best && bestScore >= 0.6 && bestHit >= 1) return best;
+        return null;
+      }
+
+      // The quantity on an invoice line: the most plausible standalone
+      // whole number of cases. Prices ($ or two-decimal numbers), long
+      // item codes, and numbers that are part of the product's own name
+      // (the 500 in "Heinz Ketchup (500)") are not quantities.
+      function scanQty(line, entry) {
+        var nameNums = {};
+        (scanNorm(entry ? entry.name : "").match(/\d+/g) || []).forEach(function (n) { nameNums[n] = true; });
+        var cands = [];
+        var re = /(\$?)\s*(\d+(?:\.\d+)?)/g, m;
+        while ((m = re.exec(line)) !== null) {
+          var raw = m[2], val = parseFloat(raw);
+          if (m[1] === "$") continue;
+          if (/\.\d{2}$/.test(raw)) continue;
+          if (raw.indexOf(".") === -1 && raw.length >= 5) continue;
+          if (nameNums[raw]) continue;
+          if (!(val > 0)) continue;
+          cands.push(val);
+        }
+        return cands.length ? cands[cands.length - 1] : null;
+      }
+
+      // Header/footer noise and the totals block never become rows.
+      function scanNoise(line) {
+        var n = scanNorm(line);
+        if (n.length < 3) return true;
+        if (!/[a-z]/.test(n)) return true;
+        if (/thank you|remit|purchase order|sold to|ship to|bill to/.test(n)) return true;
+        if (/^page \d/.test(n) || /^\d+ of \d+$/.test(n)) return true;
+        if (/invoice (number|no|date|total)/.test(n)) return true;
+        if (/\b(subtotal|sub total|grand total|total due|amount due|balance due|balance|tax|total)\b/.test(n)) return true;
+        return false;
+      }
+
+      function scanDetectSupplier(text) {
+        var t = " " + scanNorm(text) + " ";
+        if (t.indexOf(" vistar ") !== -1) return "Vistar";
+        if (t.indexOf(" us foods ") !== -1) return "US Foods";
+        if (t.indexOf(" icee ") !== -1) return "ICEE";
+        if (t.indexOf(" pepsi ") !== -1) return "Pepsi";
+        return null;
+      }
+
+      // Convert a scanned quantity (in boxes — BIBs for a "bib" product,
+      // cases for a "cases" product) through the exact manual-entry
+      // conversion, by feeding a throwaway receive row to recvCalc.
+      function scanConvert(entry, qty) {
+        var t = {
+          kind: entry.kind, perBox: entry.perBox, perSleeve: entry.perSleeve,
+          noSleeve: entry.noSleeve, gal: entry.gal, divisor: entry.divisor,
+          portionsPer: entry.portionsPer,
+          boxes: null, sleeves: null, stand: null, misc: null,
+          portions: null, each: null, bibs: null, casesQty: null
+        };
+        if (entry.kind === "bib") t.bibs = qty;
+        else if (entry.kind === "cases") t.casesQty = qty;
+        else t.boxes = qty;
+        return recvCalc(t);
+      }
+      function scanUnitWord(kind) {
+        if (kind === "bib") return "gallons";
+        if (kind === "hot") return "portions";
+        if (kind === "each" || kind === "units") return "units";
+        return "cases";
+      }
+
+      var scanState = { file: null, url: null, rows: [], supplier: recvSupplier, reading: false };
+
+      function scanEl(id) { return document.getElementById(id); }
+      function scanShowError(msg) {
+        var e = scanEl("scanError");
+        e.textContent = msg;
+        e.classList.toggle("hidden", !msg);
+      }
+
+      function discardScan() {
+        scanState.file = null;
+        scanState.rows = [];
+        scanState.reading = false;
+        if (scanState.url) { URL.revokeObjectURL(scanState.url); scanState.url = null; }
+        scanEl("scanFile").value = "";
+        scanEl("scanPhotoWrap").classList.add("hidden");
+        scanEl("scanPhoto").removeAttribute("src");
+        scanEl("scanProgress").classList.add("hidden");
+        scanEl("scanReview").classList.add("hidden");
+        scanEl("scanRows").innerHTML = "";
+        scanEl("scanUnmatched").innerHTML = "";
+        scanShowError("");
+        document.getElementById("receiveView").classList.remove("scan-reviewing");
+      }
+
+      function scanSupplierOptions(selected) {
+        var present = {};
+        recvItems.forEach(function (r) { present[r.supplier || "Other"] = true; });
+        return SUPPLIER_ORDER.filter(function (s) { return present[s]; }).map(function (s) {
+          return '<option value="' + esc(s) + '"' + (s === selected ? " selected" : "") + ">" + esc(s) + "</option>";
+        }).join("");
+      }
+
+      function scanRowHtml(row, idx) {
+        var pool = scanPool(scanState.supplier);
+        var opts = '<option value="">— Choose a product —</option>' + pool.map(function (e) {
+          return '<option value="' + esc(e.pid) + '"' + (e.pid === row.pid ? " selected" : "") + ">" + esc(e.name) + "</option>";
+        }).join("");
+        var qtyLabel = "Boxes";
+        var entry = row.pid ? findScanEntry(row.pid) : null;
+        if (entry && entry.kind === "bib") qtyLabel = "BIBs";
+        if (entry && entry.kind === "cases") qtyLabel = "Cases";
+        return '<div class="scan-row" data-sidx="' + idx + '">' +
+          '<select class="scan-select scan-prod" aria-label="Product for this invoice line">' + opts + "</select>" +
+          '<div class="scan-line2"><div class="scan-qty"><label>' + qtyLabel + '</label>' +
+          '<input type="number" class="scan-qty-input" inputmode="decimal" min="0" step="1" placeholder="0" value="' + (row.qty === null || row.qty === undefined ? "" : row.qty) + '" /></div>' +
+          '<div class="scan-preview">' + esc(scanPreviewText(row)) + "</div></div>" +
+          '<div class="scan-raw"><b>Read as:</b> ' + esc(row.raw) + "</div>" +
+          '<button type="button" class="scan-remove">Remove this line</button></div>';
+      }
+
+      function scanPreviewText(row) {
+        var entry = row.pid ? findScanEntry(row.pid) : null;
+        if (!entry) return "Pick a product to see the received amount";
+        var q = parseFloat(row.qty);
+        if (!(q > 0)) return "Enter a quantity to see the received amount";
+        var c = scanConvert(entry, q);
+        if (!c.entered) return "";
+        return c.desc + " = +" + fmt(c.delta) + " " + scanUnitWord(entry.kind);
+      }
+
+      function renderScanReview() {
+        var matchedBox = scanEl("scanRows");
+        var unmatchedBox = scanEl("scanUnmatched");
+        var mHtml = "", uHtml = "", uCount = 0;
+        scanState.rows.forEach(function (row, idx) {
+          if (row.matched) mHtml += scanRowHtml(row, idx);
+          else { uHtml += scanRowHtml(row, idx); uCount++; }
+        });
+        matchedBox.innerHTML = mHtml || '<p class="sub" style="margin-top:10px;">No lines matched a product on their own — map the lines below by hand, or discard the scan.</p>';
+        unmatchedBox.innerHTML = uHtml;
+        scanEl("scanUnmatchedWrap").classList.toggle("hidden", uCount === 0);
+        scanEl("scanSupplier").innerHTML = scanSupplierOptions(scanState.supplier);
+        scanEl("scanReview").classList.remove("hidden");
+        document.getElementById("receiveView").classList.add("scan-reviewing");
+        bindScanReview();
+      }
+
+      function bindScanReview() {
+        var review = scanEl("scanReview");
+        var rows = review.querySelectorAll(".scan-row");
+        for (var i = 0; i < rows.length; i++) {
+          (function (rowEl) {
+            var idx = parseInt(rowEl.getAttribute("data-sidx"), 10);
+            var row = scanState.rows[idx];
+            var sel = rowEl.querySelector(".scan-prod");
+            var qty = rowEl.querySelector(".scan-qty-input");
+            sel.addEventListener("change", function () {
+              row.pid = sel.value || null;
+              if (row.pid) row.matched = true;
+              rowEl.querySelector(".scan-preview").textContent = scanPreviewText(row);
+              var entry = row.pid ? findScanEntry(row.pid) : null;
+              var lbl = rowEl.querySelector(".scan-qty label");
+              if (lbl) lbl.textContent = entry && entry.kind === "bib" ? "BIBs" : (entry && entry.kind === "cases" ? "Cases" : "Boxes");
+            });
+            qty.addEventListener("input", function () {
+              row.qty = qty.value === "" ? null : parseFloat(qty.value);
+              if (row.qty !== null && (isNaN(row.qty) || row.qty < 0)) row.qty = null;
+              rowEl.querySelector(".scan-preview").textContent = scanPreviewText(row);
+            });
+            rowEl.querySelector(".scan-remove").addEventListener("click", function () {
+              scanState.rows.splice(idx, 1);
+              renderScanReview();
+            });
+          })(rows[i]);
+        }
+      }
+
+      function parseScanText(text) {
+        var detected = scanDetectSupplier(text);
+        scanState.supplier = detected || recvSupplier;
+        var pool = scanPool(scanState.supplier);
+        var rows = [];
+        text.split(/\r?\n/).forEach(function (line) {
+          var raw = line.trim();
+          if (!raw || scanNoise(raw)) return;
+          var entry = scanBestMatch(raw, pool);
+          rows.push({ raw: raw, pid: entry ? entry.pid : null, matched: !!entry, qty: scanQty(raw, entry) });
+        });
+        scanState.rows = rows;
+      }
+
+      function loadTesseract() {
+        return new Promise(function (resolve, reject) {
+          if (window.Tesseract) { resolve(); return; }
+          var s = document.createElement("script");
+          s.src = TESS_SCRIPT;
+          s.onload = function () { resolve(); };
+          s.onerror = function () { reject(new Error("load")); };
+          document.head.appendChild(s);
+        });
+      }
+
+      // Shrink a very large photo before reading it: faster, and phone
+      // cameras produce far more pixels than the reader can use.
+      function scanDownscale(file) {
+        return new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            var max = 2000;
+            var w = img.naturalWidth, h = img.naturalHeight;
+            var scale = Math.min(1, max / Math.max(w, h));
+            var canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(w * scale));
+            canvas.height = Math.max(1, Math.round(h * scale));
+            canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            resolve(canvas);
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("image")); };
+          img.src = url;
+        });
+      }
+
+      async function runScan() {
+        if (!scanState.file || scanState.reading) return;
+        scanState.reading = true;
+        scanShowError("");
+        scanEl("scanReview").classList.add("hidden");
+        var prog = scanEl("scanProgress"), fill = scanEl("scanProgressFill"), status = scanEl("scanProgressText");
+        prog.classList.remove("hidden");
+        fill.style.width = "0%";
+        status.textContent = "Getting the reader ready…";
+        scanEl("scanRead").disabled = true;
+        try {
+          await loadTesseract();
+          var canvas = await scanDownscale(scanState.file);
+          var worker = await Tesseract.createWorker("eng", 1, {
+            workerPath: TESS_WORKER,
+            corePath: TESS_CORE,
+            langPath: TESS_LANG,
+            logger: function (m) {
+              if (m.status === "recognizing text") {
+                var pct = Math.round((m.progress || 0) * 100);
+                fill.style.width = pct + "%";
+                status.textContent = "Reading the invoice… " + pct + "%";
+              } else {
+                status.textContent = "Getting the reader ready…";
+              }
+            }
+          });
+          var result = await worker.recognize(canvas);
+          await worker.terminate();
+          parseScanText(result.data.text || "");
+          prog.classList.add("hidden");
+          if (!scanState.rows.length) {
+            scanShowError("No invoice lines could be read from that photo. Try again with the invoice flat, well lit, and filling the frame.");
+          } else {
+            renderScanReview();
+            scanEl("scanReview").scrollIntoView({ block: "start" });
+          }
+        } catch (err) {
+          prog.classList.add("hidden");
+          if (err && err.message === "load") {
+            scanShowError("Couldn't load the invoice reader — it needs an internet connection the first time it's used. Check your connection and try again. The rest of the app works as normal.");
+          } else {
+            scanShowError("Couldn't read that photo. Try again with the invoice flat, well lit, and filling the frame.");
+          }
+        }
+        scanState.reading = false;
+        scanEl("scanRead").disabled = false;
+      }
+
+      function scanRecordAll() {
+        var entries = [];
+        scanState.rows.forEach(function (row) {
+          if (!row.pid) return;
+          var q = parseFloat(row.qty);
+          if (!(q > 0)) return;
+          var entry = findScanEntry(row.pid);
+          if (!entry) return;
+          var c = scanConvert(entry, q);
+          if (!c.entered) return;
+          entries.push({ pid: entry.pid, name: entry.name, desc: c.desc, delta: c.delta, kind: entry.kind, time: new Date() });
+        });
+        if (!entries.length) { toast("Pick a product and a quantity for at least one line first"); return; }
+        // Unshift in reverse so the log lists the lines in invoice order.
+        for (var i = entries.length - 1; i >= 0; i--) recvLog.unshift(entries[i]);
+        saveState();
+        discardScan();
+        renderRecv();
+        renderRecvLog();
+        updateRecvSummary();
+        syncReceiveBar();
+        toast("Recorded " + entries.length + (entries.length === 1 ? " line" : " lines") + " from the invoice scan");
+      }
+
+      scanEl("scanBtn").addEventListener("click", function () { scanEl("scanFile").click(); });
+      scanEl("scanRetake").addEventListener("click", function () { scanEl("scanFile").click(); });
+      scanEl("scanFile").addEventListener("change", function (e) {
+        var f = e.target.files && e.target.files[0];
+        if (!f) return;
+        if (scanState.url) URL.revokeObjectURL(scanState.url);
+        scanState.file = f;
+        scanState.url = URL.createObjectURL(f);
+        scanState.rows = [];
+        scanEl("scanReview").classList.add("hidden");
+        document.getElementById("receiveView").classList.remove("scan-reviewing");
+        scanShowError("");
+        scanEl("scanPhoto").src = scanState.url;
+        scanEl("scanPhotoWrap").classList.remove("hidden");
+      });
+      scanEl("scanRead").addEventListener("click", runScan);
+      scanEl("scanDiscard").addEventListener("click", function () {
+        discardScan();
+        renderRecv();
+        renderRecvLog();
+      });
+      scanEl("scanRecord").addEventListener("click", scanRecordAll);
+      scanEl("scanSupplier").addEventListener("change", function (e) {
+        scanState.supplier = e.target.value;
+        var pool = scanPool(scanState.supplier);
+        scanState.rows.forEach(function (row) {
+          var entry = scanBestMatch(row.raw, pool);
+          row.pid = entry ? entry.pid : null;
+          row.matched = !!entry;
+        });
+        renderScanReview();
+      });
+
       // ---- Check-off state (saved on this device with everything else) ----
       var countsChecked = {};
       var receivedChecked = {};
@@ -2369,6 +2901,9 @@
         return "guide";
       }
       function setView(v) {
+        // An unrecorded invoice scan is session-only: leaving the
+        // Receive tab (or its received list) throws it away.
+        if (v !== "receive" && v !== "receivedlist" && typeof discardScan === "function") discardScan();
         document.body.classList.toggle("show-order", v === "order");
         document.body.classList.toggle("show-thursday", v === "thursday");
         document.body.classList.toggle("show-receive", v === "receive");
