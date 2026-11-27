@@ -708,7 +708,7 @@
           <div class="scan-actions">
             <button type="button" class="btn primary" id="scanBtn">Scan invoice</button>
           </div>
-          <p class="sub" style="margin-top:8px;">Tip: hold the phone so the invoice text reads upright, flat in good light — sideways or glary photos read worse.</p>
+          <p class="sub" style="margin-top:8px;">Tip: fill the frame with the invoice, hold the phone so the text reads upright, flat in good light — distant, sideways or glary photos read worse.</p>
           <input type="file" id="scanFile" accept="image/*" capture="environment" class="hidden" aria-label="Invoice photo" />
           <div id="scanPhotoWrap" class="hidden">
             <img class="scan-photo" id="scanPhoto" alt="Photo of the invoice to read" />
@@ -2435,6 +2435,25 @@
           else if (codeSet["321504"]) name = "Blue FCB BIB";
           else if (codeSet["323300"]) name = "Pepsi ICEE BiB";
         }
+        // US Foods item codes: the 7-digit product number printed on
+        // every line. A code hit names the product outright, however
+        // garbled the dot-matrix description read — on the live scan
+        // four of the seven descriptions were too mangled for the
+        // keyword rules, but the codes survived intact. Exact match
+        // only: a truncated code (the Poppers line's "6730", all that
+        // was left of 7156730) must NOT match. The names are the
+        // catalog's own and resolve against the pool at the end of
+        // this function, like every other rule — so a code only ever
+        // names a product the current supplier actually carries.
+        if (!name && codeSet) {
+          if (codeSet["1054265"]) name = "Hot Dog Bun";
+          else if (codeSet["2791663"]) name = "Mac & Cheese Bites";
+          else if (codeSet["6487464"]) name = "Pretzel Bites";
+          else if (codeSet["7156730"]) name = "Jalapeno Poppers";
+          else if (codeSet["7332687"]) name = "Mozz Sticks";
+          else if (codeSet["7777618"]) name = "Chicken Tenders";
+          else if (codeSet["8557282"]) name = "Hot Dog Nathans";
+        }
         // Cup, lid and tub sizes by ounces. The ICEE rules are
         // checked before the Vistar ones, and every size assignment
         // is pool-guarded: a size only names a product the current
@@ -2557,10 +2576,12 @@
       // order. A wrong number is worse than a blank qty box the user
       // can fill in, so every rule is positional and conservative.
       //
-      // Rule A — the leading run of standalone whole-number tokens at
-      // the very start of the line. Strip leading punctuation/spaces,
-      // then take consecutive standalone integers until the first
-      // token that isn't one. US Foods lines lead with ordered +
+      // Rule A — the leading run of standalone whole-number tokens.
+      // Strip leading punctuation/spaces, skip any leading tokens
+      // that aren't standalone integers (noisy OCR prepends junk —
+      // "of ~", "ha $a B8" — ahead of the numbers), then take
+      // consecutive standalone integers until the first token that
+      // isn't one. US Foods lines lead with ordered +
       // shipped ("1 1 CS 1054265 ..." → shipped 1); Vistar lines lead
       // with line number + ordered + shipped ("1 4 4 CS GRE10257 ..."
       // → shipped 4, "4 1 0 CS CTL55260 ..." → shipped 0, which
@@ -2615,20 +2636,31 @@
           var v = parseInt(m[1], 10);
           return v < 1000 ? v : null;
         }
-        // Rule A — leading run.
+        // Rule A — leading run, garbage-tolerant. Noisy OCR can put
+        // junk tokens ahead of the numbers ("of ~ 4 4 CS ..." on the
+        // live Mozz Sticks line), so tokens that are not standalone
+        // integers are skipped until the first one; from there the
+        // run is the consecutive standalone integers, exactly as
+        // before, and the first non-integer after the run starts
+        // ends it. A first integer of 1000 or more is an item code,
+        // never a quantity, and it is NOT skipped past: on the live
+        // Poppers line the ordered/shipped numbers were destroyed,
+        // leaving only the truncated code "6730", and that line's
+        // quantity correctly stays blank.
         var run = [];
+        var started = false;
         for (var i = 0; i < toks.length; i++) {
           var t = toks[i];
           if (!t) continue;
-          if (t.indexOf("$") !== -1) break;
-          if (t.indexOf("/") !== -1) break;
-          if (t.indexOf(".") !== -1 && !/^\d+\.$/.test(t)) break;
-          if (!/^[^\w]*\d+[^\w]*$/.test(t)) break;
+          var isInt = t.indexOf("$") === -1 && t.indexOf("/") === -1 &&
+            (t.indexOf(".") === -1 || /^\d+\.$/.test(t)) &&
+            /^[^\w]*\d+[^\w]*$/.test(t);
+          if (!isInt) { if (started) break; continue; }
           var m = t.match(/(\d+)/);
-          if (!m) break;
           if (nameNums[m[1]]) break;
           var v = parseInt(m[1], 10);
           if (v >= 1000) break;
+          started = true;
           run.push(v);
         }
         if (run.length >= 2) return run[run.length - 1];
@@ -2708,6 +2740,31 @@
         if (/rock island|delivered|license|invoice \d|load|driver|salesrep|moline stadium|37th ave|38th|signature/.test(n)) return true;
         if (/\baccount\b/.test(n) || /\bterms\b/.test(n) || /\bcharge\b/.test(n)) return true;
         if (/^date /.test(n) || /^inv /.test(n)) return true;
+        // Live-scan noise: a photo taken from farther back reads the
+        // whole page, so the invoice number/date lines, the Bill To /
+        // Ship To address block, the terms line and the column
+        // headers all came through as rows. No product line on any
+        // of the four invoices carries these markers: "invoice"
+        // anywhere in the line, a slash date (tested on the RAW line
+        // — scanNorm turns slashes into spaces), a "to:" address
+        // line, "manager", the AUTO DEDUCT terms (garbled included),
+        // the words "ordered"/"shipped"/"date".
+        if (/invoice/.test(n)) return true;
+        if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(line || "")) return true;
+        if (/\bto\b/.test(n)) return true;
+        if (/manager|educt/.test(n)) return true;
+        if (/net \d+ da[ry]/.test(n)) return true;
+        if (/\bordered\b|\bshipped\b/.test(n)) return true;
+        if (/\bdate\b/.test(n)) return true;
+        // A line with no standalone number and no ounce size is an
+        // address or header fragment ("LAFAYETTE IN MOLI", "AFAYE
+        // NE", "La) Shi gL ra") — never a product row. The ounce
+        // carve-out keeps wrapped ICEE/Vistar cup and tub fragments
+        // matchable; OCR's "440Z" is repaired to "44oz" for the
+        // check, the same repair scanBestMatch applies.
+        var hasNum = false;
+        n.split(" ").forEach(function (t) { if (/^\d+$/.test(t)) hasNum = true; });
+        if (!hasNum && !/\d+oz/.test(n.replace(/(\d{2})0z/g, "$1oz"))) return true;
         return false;
       }
 
