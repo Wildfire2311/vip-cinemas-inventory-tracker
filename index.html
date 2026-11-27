@@ -876,7 +876,7 @@
           ["Wild Cherry BIB", 6, 5, 4], ["Pepsi Zero", 5, 4, null], ["Diet Mountain Dew BIB", 3, 2, 1],
           ["Root Beer BIB", 6, 5, 4], ["Starry BIB", 6, 5, 4], ["Orange BIB", 4, 3, 2],
           ["Raspberry Tea BIB", 3, 2, 1], ["Lemonade BIB", 5, 4, 3],
-          ["Gat - Glacier Cherry", 4, 3, 2], ["Gat - Glacier Freeze", 4, 3, 2],
+          ["Gat - Fruit Punch", 4, 3, 2], ["Gat - Glacier Freeze", 4, 3, 2],
           ["Bottled Water (Aquafina)", 20, 16, 12], ["1L Lifewtr", 4, 3, 2],
           ["Tropical Vibe Celcius", null, null, null], ["Watermelon Celcius", null, null, null],
           ["Peach Vibe Celcius", null, null, null], ["Orange Celcius", null, null, null],
@@ -1513,7 +1513,7 @@
           note: "Counted in individual pieces: boxes × per box + stand + misc. Bottled drinks have no sleeves — counted by the case or by the individual number.",
           items: [
           ["Bottled Water (Aquafina)", 24, 1], ["1L Lifewtr", 12, 1],
-          ["Gat - Glacier Cherry", 24, 1], ["Gat - Glacier Freeze", 24, 1],
+          ["Gat - Fruit Punch", 24, 1], ["Gat - Glacier Freeze", 24, 1],
           ["Tropical Vibe Celcius", 12, 1, "Tropical Vibe Celcius"], ["Watermelon Celcius", 12, 1, "Watermelon Celcius"],
           ["Peach Vibe Celcius", 12, 1, "Peach Vibe Celcius"], ["Orange Celcius", 12, 1, "Orange Celcius"],
           ["Bottled Tea - Sweet", 12, 1, "Bottled Tea - Sweet"], ["Bottled Tea - Unsweet", 12, 1, "Bottled Tea - Unsweet"],
@@ -2332,7 +2332,13 @@
         fritr: "fried", btrd: "breaded", stufd: "stuffed", crm: "cream",
         ppr: "bites", jcp: "jalapeno", jlp: "jalapeno", wht: "white",
         slcd: "sliced", ckd: "cooked", sknls: "skinless", pln: "plain", bkd: "baked",
-        buttery: "butter"
+        buttery: "butter",
+        // Pepsi / ICEE abbreviations: "DT PEPSI" is Diet Pepsi, "MTN DEW"
+        // is Mountain Dew, "CELS WTRML" is Watermelon Celcius (the
+        // catalog spells it Celcius), "IC" is ICEE, and so on.
+        dt: "diet", mtn: "mountain", mth: "mountain", rasp: "raspberry",
+        bsk: "brisk", cels: "celcius", cel: "celcius", wtrml: "watermelon", pch: "peach",
+        trop: "tropical", ic: "icee"
       };
       function scanExpandTokens(s) {
         var out = [];
@@ -2407,30 +2413,89 @@
       // Pretzel Bites — confirmed against the real invoice — so it
       // defaults to that; like every match it can still be changed on
       // the review screen.
-      function scanKeywordMatch(set, pool, sizeSet) {
+      function scanKeywordMatch(set, pool, sizeSet, codeSet) {
         function has(a, b, c) {
           if (!set[a] || !set[b]) return false;
           return c === undefined || !!set[c];
         }
         var name = null;
+        // ICEE item codes. ICEE descriptions wrap across 2–3 printed
+        // lines and OCR sometimes splits one item across two rows,
+        // leaving a fragment with the item number and the word ICEE
+        // but no description at all — the code is the only reliable
+        // cue on such a fragment. (331424, the dome lid, is
+        // deliberately NOT coded: its real OCR fragment garbles the
+        // size — 24oz misread as 2407 — so that line stays unmatched
+        // for the user to map by hand, as confirmed against the real
+        // invoice. 399988 is the fuel surcharge, not a product.)
+        if (codeSet) {
+          if (codeSet["315244"]) name = "Large Icee Cups";
+          else if (codeSet["352220"]) name = "Medium Icee Cups";
+          else if (codeSet["321501"]) name = "Red FCB BIB";
+          else if (codeSet["321504"]) name = "Blue FCB BIB";
+          else if (codeSet["323300"]) name = "Pepsi ICEE BiB";
+        }
+        // Cup, lid and tub sizes by ounces. The ICEE rules are
+        // checked before the Vistar ones, and every size assignment
+        // is pool-guarded: a size only names a product the current
+        // supplier pool actually carries, so a Vistar "Cup Cold
+        // 44oz" line can never be claimed by the ICEE rule (and vice
+        // versa) even though both use the same ounce sizes. The ICEE
+        // lid line carries no ICEE word at all ("LID, DOME- 24OZ,
+        // CLEAR"), so the lid rule cannot require one. sizeSet holds
+        // the line's tokens with "44 oz" already normalised to
+        // "44oz" and OCR's "440Z" (letter O read as zero) already
+        // repaired to "44oz".
+        function inPool(n) {
+          for (var j = 0; j < pool.length; j++) if (pool[j].name === n) return true;
+          return false;
+        }
+        if (!name && set["cup"] && sizeSet) {
+          if (sizeSet["44oz"] && inPool("Large Icee Cups")) name = "Large Icee Cups";
+          else if (sizeSet["32oz"] && inPool("Medium Icee Cups")) name = "Medium Icee Cups";
+          else if (sizeSet["24oz"] && inPool("Small Icee Cup")) name = "Small Icee Cup";
+        }
+        if (!name && set["lid"] && sizeSet) {
+          if (sizeSet["24oz"] && inPool("Small Icee Lids")) name = "Small Icee Lids";
+          else if (sizeSet["32oz"] && inPool("Medium Icee Lids")) name = "Medium Icee Lids";
+          else if (sizeSet["44oz"] && inPool("Large Icee Lids")) name = "Large Icee Lids";
+        }
         // Vistar cup and tub sizes, from the count sheet (cups: Kid's
         // 16oz, Small 22oz, Medium 32oz, Large 44oz; tubs: Value 46oz,
-        // Small 85oz, Medium 130oz, Large 170oz). sizeSet holds the
-        // line's tokens with "44 oz" already normalised to "44oz".
-        if (set["cup"] && sizeSet) {
-          if (sizeSet["16oz"]) name = "Kid's Drink Cups";
-          else if (sizeSet["22oz"]) name = "Small Drink Cups";
-          else if (sizeSet["32oz"]) name = "Medium Drink Cups";
-          else if (sizeSet["44oz"]) name = "Large Drink Cups";
+        // Small 85oz, Medium 130oz, Large 170oz).
+        if (!name && set["cup"] && sizeSet) {
+          if (sizeSet["16oz"] && inPool("Kid's Drink Cups")) name = "Kid's Drink Cups";
+          else if (sizeSet["22oz"] && inPool("Small Drink Cups")) name = "Small Drink Cups";
+          else if (sizeSet["32oz"] && inPool("Medium Drink Cups")) name = "Medium Drink Cups";
+          else if (sizeSet["44oz"] && inPool("Large Drink Cups")) name = "Large Drink Cups";
         }
         if (!name && set["tub"] && sizeSet) {
-          if (sizeSet["46oz"]) name = "Value Tubs";
-          else if (sizeSet["85oz"]) name = "Small Tubs";
-          else if (sizeSet["130oz"]) name = "Medium Tubs";
-          else if (sizeSet["170oz"]) name = "Large Tubs";
+          if (sizeSet["46oz"] && inPool("Value Tubs")) name = "Value Tubs";
+          else if (sizeSet["85oz"] && inPool("Small Tubs")) name = "Small Tubs";
+          else if (sizeSet["130oz"] && inPool("Medium Tubs")) name = "Medium Tubs";
+          else if (sizeSet["170oz"] && inPool("Large Tubs")) name = "Large Tubs";
         }
         if (!name) {
-          if (set["pretzel"]) name = "Pretzel Bites";
+          // Pepsi descriptions (abbreviated: DT, MTN, BSK RASP, CELS —
+          // the set carries the alias expansions as well as the raw
+          // tokens, so both forms can be checked).
+          if (set["starry"]) name = "Starry BIB";
+          else if (set["lifewtr"]) name = "1L Lifewtr";
+          else if (has("drink", "water")) name = "Bottled Water (Aquafina)";
+          else if (set["dew"] && (set["dt"] || set["diet"])) name = "Diet Mountain Dew BIB";
+          else if (set["dew"]) name = "Mountain Dew BIB";
+          else if (set["alani"]) name = "Alani - Pink Slush";
+          else if (has("root", "beer")) name = "Root Beer BIB";
+          else if (has("pepsi", "zero")) name = "Pepsi Zero";
+          else if ((set["rasp"] || set["raspberry"]) && set["tea"]) name = "Raspberry Tea BIB";
+          // Gatorade: only two flavours — red is Fruit Punch, blue
+          // is Glacier Freeze. The Pepsi line prints "GAT FRT PUNCH".
+          else if (has("frt", "punch") || has("gat", "punch")) name = "Gat - Fruit Punch";
+          // ICEE FCB flavours.
+          else if (set["cherry"] && set["fcb"]) name = "Red FCB BIB";
+          else if (set["blue"] && set["fcb"] && (set["raspberry"] || set["rasp"])) name = "Blue FCB BIB";
+          else if (has("pepsi", "cola") && set["fcb"]) name = "Pepsi ICEE BiB";
+          else if (set["pretzel"]) name = "Pretzel Bites";
           else if (has("bun", "hot", "dog")) name = "Hot Dog Buns";
           else if (has("hot", "dog")) name = "Hot Dogs";
           else if (set["mac"] && (set["chs"] || set["cheese"])) name = "Mac N Cheese Bites";
@@ -2456,10 +2521,22 @@
         var rawSet = {};
         scanTokens(line).forEach(function (t) { rawSet[t] = true; });
         // Size tokens for the cup/tub rules: "44 oz" is normalised to
-        // "44oz" (space between the digits and "oz" removed) first.
+        // "44oz" (space between the digits and "oz" removed), and
+        // OCR's "440Z"/"320Z" — the letter O read as a zero — is
+        // repaired to "44oz"/"32oz" first.
         var sizeSet = {};
-        scanNorm(line).replace(/(\d+)\s+oz/g, "$1oz").split(" ").forEach(function (t) { if (t) sizeSet[t] = true; });
-        var kw = scanKeywordMatch(rawSet, pool, sizeSet);
+        scanNorm(line).replace(/(\d{2})0?z/g, "$1oz").replace(/(\d+)\s+oz/g, "$1oz").split(" ").forEach(function (t) { if (t) sizeSet[t] = true; });
+        // Item-number tokens (pure numbers are filtered out of the
+        // token sets) for the ICEE item-code rules.
+        var codeSet = {};
+        lineNorm.split(" ").forEach(function (t) { if (/^\d+$/.test(t)) codeSet[t] = true; });
+        // The keyword rules see the raw tokens AND their alias
+        // expansions ("dt" and "diet", "ic" and "icee"), so a rule
+        // can check whichever form the line carries.
+        var kwSet = {};
+        Object.keys(rawSet).forEach(function (t) { kwSet[t] = true; });
+        scanExpandTokens(line).forEach(function (t) { kwSet[t] = true; });
+        var kw = scanKeywordMatch(kwSet, pool, sizeSet, codeSet);
         if (kw) return kw;
         var set = {};
         scanExpandTokens(line).forEach(function (t) { set[t] = true; });
@@ -2476,33 +2553,69 @@
         return null;
       }
 
-      // The quantity on an invoice line: the leading run of standalone
-      // whole-number tokens at the very start of the line. Strip
-      // leading punctuation/spaces, then take consecutive standalone
-      // integers until the first token that isn't one. US Foods lines
-      // lead with ordered + shipped ("1 1 CS 1054265 ..." → shipped 1);
-      // Vistar lines lead with line number + ordered + shipped
-      // ("1 4 4 CS GRE10257 ..." → shipped 4, "4 1 0 CS CTL55260 ..."
-      // → shipped 0, which Record all then skips). With 2 or more
-      // numbers the LAST of the run is the shipped qty. With exactly 1,
-      // it counts only when the line carries a CS or EA unit token —
-      // a qty-first line like "2 M&M PEANUTS 24/CS" yields 2 — and
-      // with no leading run the answer is null: the rest of the line is
-      // NEVER scanned for a number, because a wrong number is worse
-      // than a blank qty box the user can fill in. (Garbled OCR like
+      // The quantity on an invoice line, from three rules tried in
+      // order. A wrong number is worse than a blank qty box the user
+      // can fill in, so every rule is positional and conservative.
+      //
+      // Rule A — the leading run of standalone whole-number tokens at
+      // the very start of the line. Strip leading punctuation/spaces,
+      // then take consecutive standalone integers until the first
+      // token that isn't one. US Foods lines lead with ordered +
+      // shipped ("1 1 CS 1054265 ..." → shipped 1); Vistar lines lead
+      // with line number + ordered + shipped ("1 4 4 CS GRE10257 ..."
+      // → shipped 4, "4 1 0 CS CTL55260 ..." → shipped 0, which
+      // Record all then skips). With 2 or more numbers the LAST of
+      // the run is the shipped qty. With exactly 1, it counts only
+      // when the line carries a CS or EA unit token — a qty-first
+      // line like "2 M&M PEANUTS 24/CS" yields 2. Every number in
+      // the run must be < 1000: a first token of 1000 or more is an
+      // item code (Pepsi "09302", ICEE "315244"), not a quantity, so
+      // the run is empty and Rule A yields null. (Garbled OCR like
       // Vistar's tubs line, "4 if desfenssoen ...", leaves a run of
-      // just [4] with no CS/EA token in the line, so it yields null —
-      // never a guessed quantity.) Within the run, the exclusions
-      // still apply and end the run: fraction parts (4/3 LB), decimals
-      // (27.8900, 1.7), $-prices, 5+-digit tokens (product codes), and
-      // numbers from the matched product's own name (the 500 in
-      // "Heinz Ketchup (500)"). A trailing dot after a whole number is
-      // dot-matrix print noise, not a decimal.
+      // just [4] with no CS/EA token in the line, so it also yields
+      // null — never a guessed quantity.) Within the run, the
+      // exclusions still apply and end the run: fraction parts
+      // (4/3 LB), decimals (27.8900, 1.7), $-prices, and numbers from
+      // the matched product's own name (the 500 in "Heinz Ketchup
+      // (500)"). A trailing dot after a whole number is dot-matrix
+      // print noise, not a decimal.
+      //
+      // Rule B — UPC-follow (Pepsi): if Rule A found nothing and the
+      // line carries a token of 9+ consecutive digits (a UPC — 9,
+      // not 10, because OCR truncated one to 9 digits), the token
+      // immediately after it, when it is a standalone integer, is
+      // the qty: "09302 DT PEPSI 01200002470 1 TIO ..." → 1. The
+      // price after the qty may itself be garbled ("71.94" read as
+      // "TIO"), so no decimal is required after the qty. On ICEE
+      // lines the UPC is followed by "CS", not an integer, so Rule
+      // B skips them and they fall through to Rule C.
+      //
+      // Rule C — $-before (ICEE): if Rules A and B found nothing and
+      // the line carries a "$<decimal>" token, the nearest standalone
+      // integer before the first such token is the qty:
+      // "352220 ICEE UPC CS 2 $68.38" → 2. The integer must be under
+      // 1000, so an item code or UPC sitting before the price is
+      // never mistaken for the qty when the real qty didn't survive
+      // OCR. US Foods, Vistar and Pepsi OCR carries no "$" tokens,
+      // so this rule is ICEE-scoped in practice.
+      //
+      // Pepsi's "Selling Units: N" numbers are individual bottles,
+      // NOT the case qty, and are never used by any rule.
       function scanQty(line, entry) {
         var nameNums = {};
         (scanNorm(entry ? entry.name : "").match(/\d+/g) || []).forEach(function (n) { nameNums[n] = true; });
         var cleaned = (line || "").replace(/^[\s\|\(\)\[\]\{\}\-\*\#\.\,;:'"]+/, "");
         var toks = cleaned.split(/\s+/);
+        function standaloneInt(t) {
+          // Standalone = digits only, wrapped at most in punctuation —
+          // no letters (a token like "1CS" or "GRE10257" doesn't count).
+          if (!/^[^\w]*\d+[^\w]*$/.test(t)) return null;
+          var m = t.match(/(\d+)/);
+          if (!m || nameNums[m[1]]) return null;
+          var v = parseInt(m[1], 10);
+          return v < 1000 ? v : null;
+        }
+        // Rule A — leading run.
         var run = [];
         for (var i = 0; i < toks.length; i++) {
           var t = toks[i];
@@ -2510,28 +2623,52 @@
           if (t.indexOf("$") !== -1) break;
           if (t.indexOf("/") !== -1) break;
           if (t.indexOf(".") !== -1 && !/^\d+\.$/.test(t)) break;
-          // Standalone = digits only, wrapped at most in punctuation —
-          // no letters (a token like "1CS" or "GRE10257" ends the run).
           if (!/^[^\w]*\d+[^\w]*$/.test(t)) break;
           var m = t.match(/(\d+)/);
           if (!m) break;
-          var raw = m[1];
-          if (raw.length >= 5) break;
-          if (nameNums[raw]) break;
-          run.push(parseInt(raw, 10));
+          if (nameNums[m[1]]) break;
+          var v = parseInt(m[1], 10);
+          if (v >= 1000) break;
+          run.push(v);
         }
         if (run.length >= 2) return run[run.length - 1];
-        if (run.length === 1) {
-          return /\b(CS|EA)\b/i.test(line || "") ? run[0] : null;
+        if (run.length === 1 && /\b(CS|EA)\b/i.test(line || "")) return run[0];
+        // Rule B — UPC-follow.
+        for (var b = 0; b + 1 < toks.length; b++) {
+          if (/\d{9,}/.test(toks[b])) {
+            var after = standaloneInt(toks[b + 1]);
+            if (after !== null) return after;
+            break;
+          }
+        }
+        // Rule C — $-before.
+        var dollarAt = -1;
+        for (var d = 0; d < toks.length; d++) {
+          // A "$<decimal>" token ("$68.38"), or a lone "$" token
+          // immediately before a decimal token.
+          if (/\$\s*\d/.test(toks[d]) || (/^[^\w]*\$[^\w]*$/.test(toks[d]) && d + 1 < toks.length && /^\d+\.\d+$/.test(toks[d + 1]))) { dollarAt = d; break; }
+        }
+        if (dollarAt > 0) {
+          for (var k = dollarAt - 1; k >= 0; k--) {
+            var before = standaloneInt(toks[k]);
+            if (before !== null) return before;
+          }
         }
         return null;
       }
 
       // Header/footer noise and the totals block never become rows.
+      // Patterns test against the scanNorm'd line (lowercase, all
+      // punctuation turned to spaces) unless noted.
       function scanNoise(line) {
         var n = scanNorm(line);
         if (n.length < 3) return true;
         if (!/[a-z]/.test(n)) return true;
+        // Pepsi pack-size continuation lines start with a fraction on
+        // the RAW line ("24/20OZ ISO/H2", "12/1 LTR H2O") — scanNorm
+        // turns the slash into a space, so this one check runs on the
+        // raw text. Product lines never start with a fraction.
+        if (/^\s*\d+\s*\/\s*\d+/.test(line || "")) return true;
         if (/thank you|remit|purchase order|sold to|ship to|bill to/.test(n)) return true;
         if (/^page \d/.test(n) || /^\d+ of \d+$/.test(n)) return true;
         if (/invoice (number|no|date|total)/.test(n)) return true;
@@ -2549,6 +2686,28 @@
         if (/fuel charge|fuel chg|finance charge|received by|item number|item description|ship date|bol number/.test(n)) return true;
         if (n === "invoice") return true;
         if (/^case \d+$/.test(n) || /^other \d+$/.test(n)) return true;
+        // Fuel lines from every supplier: "Fuel Charge Taxable",
+        // "FUEL SURCHARGE", and the garbled "fue" fragment alike.
+        if (/fuel/.test(n) || /\bfue\b/.test(n)) return true;
+        // Pepsi continuation lines: each item's second printed line
+        // is only its pack size ("3 GALLON BIB", "12PK 12OZ CAN"),
+        // and its third is "Selling Units: N" — the selling units
+        // are individual bottles, never a product row.
+        if (/selling units/.test(n) || /units \d+$/.test(n)) return true;
+        if (/^\d+ gallon bib$/.test(n)) return true;
+        if (/^\d+pk\b/.test(n)) return true;
+        if (/beverage totals/.test(n)) return true;
+        // ICEE header/footer: the company block, account lines, the
+        // remit addresses, the payment block and the signature line
+        // ("Customer: Jessica" — a name alone after "customer").
+        if (/icee company|duns|billing inquiries|sales inquiries|cust ref|acct id|payor id|delivery time|customer terms|p o box|charleston|dallas|payment ref|please pay|qr code|vip moline|38th street|moline il/.test(n)) return true;
+        if (/\bpayment\b/.test(n)) return true;
+        if (/^customer [a-z]+$/.test(n)) return true;
+        // Pepsi header/footer: the Rock Island letterhead, the
+        // delivery/account block, the payment block and signatures.
+        if (/rock island|delivered|license|invoice \d|load|driver|salesrep|moline stadium|37th ave|38th|signature/.test(n)) return true;
+        if (/\baccount\b/.test(n) || /\bterms\b/.test(n) || /\bcharge\b/.test(n)) return true;
+        if (/^date /.test(n) || /^inv /.test(n)) return true;
         return false;
       }
 
@@ -2730,6 +2889,15 @@
           var m = l.trim().match(/^case\s+(\d+)$/i);
           if (m) scanState.invoiceCaseTotal = parseInt(m[1], 10);
         });
+        // Pepsi's checksum is its BEVERAGE TOTALS line — "592 48":
+        // selling units first (never used), then the case count.
+        // ICEE's "Total: 19" is deliberately NOT parsed: it counts
+        // the 1 EA fuel surcharge, so the scanned cases (18) would
+        // always look one short.
+        if (scanState.invoiceCaseTotal === null) {
+          var bm = (text || "").match(/beverage totals\s+\d+\s+(\d+)/i);
+          if (bm) scanState.invoiceCaseTotal = parseInt(bm[1], 10);
+        }
         var detected = scanDetectSupplier(text);
         scanState.supplier = detected || recvSupplier;
         var pool = scanPool(scanState.supplier);
