@@ -708,6 +708,7 @@
           <div class="scan-actions">
             <button type="button" class="btn primary" id="scanBtn">Scan invoice</button>
           </div>
+          <p class="sub" style="margin-top:8px;">Tip: hold the phone so the invoice text reads upright, flat in good light — sideways or glary photos read worse.</p>
           <input type="file" id="scanFile" accept="image/*" capture="environment" class="hidden" aria-label="Invoice photo" />
           <div id="scanPhotoWrap" class="hidden">
             <img class="scan-photo" id="scanPhoto" alt="Photo of the invoice to read" />
@@ -2320,6 +2321,29 @@
         return scanNorm(s).split(" ").filter(function (w) { return w && !/^\d+$/.test(w); }).map(scanTokenKey);
       }
 
+      // US Foods invoices print heavily abbreviated dot-matrix
+      // descriptions ("APPETIZER, CHS MOZZ STICK BTRD"). These aliases
+      // expand a line's tokens before scoring so the abbreviations
+      // count toward the real product words. Both the original token
+      // and its expansion go into the set.
+      var SCAN_ALIASES = {
+        chs: "cheese", mozz: "mozzarella", tndln: "tenders", tndl: "tenders",
+        fritr: "fried", btrd: "breaded", stufd: "stuffed", crm: "cream",
+        ppr: "bites", jcp: "jalapeno", jlp: "jalapeno", wht: "white",
+        slcd: "sliced", ckd: "cooked", sknls: "skinless", pln: "plain", bkd: "baked"
+      };
+      function scanExpandTokens(s) {
+        var out = [];
+        scanTokens(s).forEach(function (t) {
+          out.push(t);
+          if (SCAN_ALIASES[t]) {
+            var a = scanTokenKey(SCAN_ALIASES[t]);
+            if (a !== t) out.push(a);
+          }
+        });
+        return out;
+      }
+
       // The match catalog: every receive row (order-guide products plus
       // the Fruit Punch BIB receive-only entry) plus the count-only items
       // that have no receive row of their own. Count-only entries carry
@@ -2362,23 +2386,55 @@
 
       // Score a line against one product: the share of the product's name
       // words that appear in the line. A full name appearing verbatim in
-      // the line is a certain match.
+      // the line is a certain match. One-letter name words are dropped
+      // from scoring — the "N" in "Mac N Cheese Bites" never appears on
+      // an invoice and would otherwise drag the score below threshold.
       function scanScore(lineNorm, lineTokenSet, entry) {
         if (lineNorm.indexOf(scanNorm(entry.name)) !== -1) return 1;
-        var toks = scanTokens(entry.name);
+        var toks = scanTokens(entry.name).filter(function (t) { return t.length > 1; });
         if (!toks.length) return 0;
         var hit = 0;
         toks.forEach(function (t) { if (lineTokenSet[t]) hit++; });
         return hit / toks.length;
       }
+
+      // Keyword rules for the abbreviated US Foods descriptions, checked
+      // before generic scoring; the first rule that fires wins and is
+      // resolved by exact product name against the current pool. The
+      // US Foods soft pretzel line ("PRETZEL, SOFT PLN. 31 Z BKD") is
+      // Pretzel Bites — confirmed against the real invoice — so it
+      // defaults to that; like every match it can still be changed on
+      // the review screen.
+      function scanKeywordMatch(set, pool) {
+        function has(a, b, c) {
+          if (!set[a] || !set[b]) return false;
+          return c === undefined || !!set[c];
+        }
+        var name = null;
+        if (set["pretzel"]) name = "Pretzel Bites";
+        else if (has("bun", "hot", "dog")) name = "Hot Dog Buns";
+        else if (has("hot", "dog")) name = "Hot Dogs";
+        else if (set["mac"] && (set["chs"] || set["cheese"])) name = "Mac N Cheese Bites";
+        else if (set["mozz"] && set["stick"]) name = "Mozzarella Sticks";
+        else if ((set["tndln"] || set["tndl"] || set["tender"]) && set["chicken"]) name = "Chicken Tenders";
+        else if ((set["crm"] && set["chs"]) || (set["chs"] && set["stufd"])) name = "Jalapeno Poppers";
+        if (!name) return null;
+        for (var i = 0; i < pool.length; i++) if (pool[i].name === name) return pool[i];
+        return null;
+      }
+
       function scanBestMatch(line, pool) {
         var lineNorm = scanNorm(line);
+        var rawSet = {};
+        scanTokens(line).forEach(function (t) { rawSet[t] = true; });
+        var kw = scanKeywordMatch(rawSet, pool);
+        if (kw) return kw;
         var set = {};
-        scanTokens(line).forEach(function (t) { set[t] = true; });
+        scanExpandTokens(line).forEach(function (t) { set[t] = true; });
         var best = null, bestScore = 0, bestHit = 0;
         pool.forEach(function (e) {
           var s = scanScore(lineNorm, set, e);
-          var toks = scanTokens(e.name);
+          var toks = scanTokens(e.name).filter(function (t) { return t.length > 1; });
           var hit = Math.round(s * toks.length);
           if (s > bestScore || (s === bestScore && hit > bestHit)) { best = e; bestScore = s; bestHit = hit; }
         });
@@ -2388,25 +2444,46 @@
         return null;
       }
 
-      // The quantity on an invoice line: the most plausible standalone
-      // whole number of cases. Prices ($ or two-decimal numbers), long
-      // item codes, and numbers that are part of the product's own name
-      // (the 500 in "Heinz Ketchup (500)") are not quantities.
+      // The quantity on an invoice line, read left to right. A US Foods
+      // line starts with two small integers — ordered qty, then shipped
+      // qty — before "CS", a 7-digit product number, the description, a
+      // fractional pack size (8/12/1.7 OZ, 4/3 LB), a 4-decimal unit
+      // price and a 2-decimal extended price, none of which are the
+      // quantity. So: collect the standalone whole-number tokens,
+      // skipping anything that is part of a fraction (touches a "/"),
+      // anything with a decimal point (prices, pack weights like 1.7),
+      // anything $-prefixed, any 5+-digit token (product codes), and
+      // any number in the matched product's own name (the 500 in
+      // "Heinz Ketchup (500)"). With two or more survivors the SECOND
+      // is the shipped qty — ordered and shipped are usually equal and
+      // shipped is the truth; with one, that one; with none, null.
+      // Other suppliers still work: a qty-first line like
+      // "2 M&M PEANUTS 24/CS" yields 2 (the 24 is a fraction part).
       function scanQty(line, entry) {
         var nameNums = {};
         (scanNorm(entry ? entry.name : "").match(/\d+/g) || []).forEach(function (n) { nameNums[n] = true; });
-        var cands = [];
-        var re = /(\$?)\s*(\d+(?:\.\d+)?)/g, m;
-        while ((m = re.exec(line)) !== null) {
-          var raw = m[2], val = parseFloat(raw);
-          if (m[1] === "$") continue;
-          if (/\.\d{2}$/.test(raw)) continue;
-          if (raw.indexOf(".") === -1 && raw.length >= 5) continue;
+        var ints = [];
+        var toks = (line || "").split(/\s+/);
+        for (var i = 0; i < toks.length; i++) {
+          var t = toks[i];
+          if (!t) continue;
+          if (t.indexOf("$") !== -1) continue;
+          if (t.indexOf("/") !== -1) continue;
+          // Decimals are prices and pack weights; a trailing dot after
+          // a whole number is dot-matrix print noise, not a decimal.
+          if (t.indexOf(".") !== -1 && !/^\d+\.$/.test(t)) continue;
+          var m = t.match(/^[^0-9]*(\d+)[^0-9]*$/);
+          if (!m) continue;
+          var raw = m[1];
+          if (raw.length >= 5) continue;
           if (nameNums[raw]) continue;
+          var val = parseInt(raw, 10);
           if (!(val > 0)) continue;
-          cands.push(val);
+          ints.push(val);
         }
-        return cands.length ? cands[cands.length - 1] : null;
+        if (ints.length >= 2) return ints[1];
+        if (ints.length === 1) return ints[0];
+        return null;
       }
 
       // Header/footer noise and the totals block never become rows.
@@ -2418,6 +2495,11 @@
         if (/^page \d/.test(n) || /^\d+ of \d+$/.test(n)) return true;
         if (/invoice (number|no|date|total)/.test(n)) return true;
         if (/\b(subtotal|sub total|grand total|total due|amount due|balance due|balance|tax|total)\b/.test(n)) return true;
+        // US Foods header/footer and summary block: the pieces/items
+        // tallies, the product-total line, the column-header line
+        // ("… Product Number …"), the storage-location recap and the
+        // shipping-estimate footer never become review rows.
+        if (/pieces ordered|pieces shipped|items shipped|product total|storage location|invoice summary|product number|estimate at time of shipping|shipfrm|pyttrms/.test(n)) return true;
         return false;
       }
 
@@ -2575,6 +2657,38 @@
         scanState.rows = rows;
       }
 
+      // Parse OCR text into review rows and report how many lines came
+      // out usable — a product matched AND a quantity found. The
+      // rotation retry in runScan uses that count to pick the best
+      // pass: a sideways photo reads as garbage and matches almost
+      // nothing, while the same photo upright matches its lines.
+      function parseScanCount(text) {
+        parseScanText(text);
+        var n = 0;
+        scanState.rows.forEach(function (r) {
+          if (r.pid && r.qty !== null && r.qty !== undefined && r.qty > 0) n++;
+        });
+        return n;
+      }
+
+      // Rotate a canvas 90° — clockwise for a positive angle,
+      // counter-clockwise for a negative one.
+      function scanRotate(src, deg) {
+        var c = document.createElement("canvas");
+        c.width = src.height;
+        c.height = src.width;
+        var ctx = c.getContext("2d");
+        if (deg > 0) {
+          ctx.translate(c.width, 0);
+          ctx.rotate(Math.PI / 2);
+        } else {
+          ctx.translate(0, c.height);
+          ctx.rotate(-Math.PI / 2);
+        }
+        ctx.drawImage(src, 0, 0);
+        return c;
+      }
+
       function loadTesseract() {
         return new Promise(function (resolve, reject) {
           if (window.Tesseract) { resolve(); return; }
@@ -2621,6 +2735,7 @@
         try {
           await loadTesseract();
           var canvas = await scanDownscale(scanState.file);
+          var retrying = false;
           var worker = await Tesseract.createWorker("eng", 1, {
             workerPath: TESS_WORKER,
             corePath: TESS_CORE,
@@ -2629,15 +2744,34 @@
               if (m.status === "recognizing text") {
                 var pct = Math.round((m.progress || 0) * 100);
                 fill.style.width = pct + "%";
-                status.textContent = "Reading the invoice… " + pct + "%";
+                status.textContent = (retrying ? "Trying the photo the other way up… " : "Reading the invoice… ") + pct + "%";
               } else {
                 status.textContent = "Getting the reader ready…";
               }
             }
           });
           var result = await worker.recognize(canvas);
+          var bestText = result.data.text || "";
+          var bestCount = parseScanCount(bestText);
+          // A photo taken sideways reads as garbage and matches almost
+          // nothing. If the upright pass found fewer than 2 usable
+          // lines, retry on the same canvas rotated 90° each way with
+          // the same worker and keep the pass that matched the most.
+          if (bestCount < 2) {
+            retrying = true;
+            var angles = [90, -90];
+            for (var a = 0; a < angles.length && bestCount < 2; a++) {
+              status.textContent = "Trying the photo the other way up…";
+              fill.style.width = "0%";
+              var r2 = await worker.recognize(scanRotate(canvas, angles[a]));
+              var t2 = r2.data.text || "";
+              var c2 = parseScanCount(t2);
+              if (c2 > bestCount) { bestCount = c2; bestText = t2; }
+            }
+            // Leave the review showing the winning pass's rows.
+            parseScanText(bestText);
+          }
           await worker.terminate();
-          parseScanText(result.data.text || "");
           prog.classList.add("hidden");
           if (!scanState.rows.length) {
             scanShowError("No invoice lines could be read from that photo. Try again with the invoice flat, well lit, and filling the frame.");
