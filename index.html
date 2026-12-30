@@ -421,6 +421,14 @@
         background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
         padding: 10px 12px; margin-bottom: 8px; box-shadow: var(--shadow);
       }
+      .log-main { flex: 1; min-width: 0; }
+      .log-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      .log-edit-field { margin-top: 10px; max-width: 220px; }
+      .log-edit-field input {
+        width: 100%; min-height: 44px; text-align: center; font-size: 17px; font-weight: 600;
+        border: 1px solid var(--line); border-radius: 9px;
+        background: var(--bg); color: var(--ink); padding: 4px;
+      }
 
       /* Invoice scanner (Receive view) */
       .scan-panel {
@@ -700,7 +708,7 @@
           <input class="search" id="recvSearch" type="search" placeholder="Search products…" aria-label="Search products to receive" />
         </div>
 
-        <p class="sub" style="margin-top:14px;">When a delivery arrives, enter what came in — in the same units as counting — and tap <b>Record received</b>. What you enter is logged here, with a running received total for each product. Receiving stays on this page only — it doesn't change the order guide or the counts. Receipts are saved automatically on this device, like everything else in the app — they stay until you clear them below.</p>
+        <p class="sub" style="margin-top:14px;">When a delivery arrives, enter what came in — in the same units as counting — and tap <b>Record received</b>. What you enter is logged here, with a running received total for each product. Recorded a wrong amount? Tap <b>Edit</b> or <b>Remove</b> on that receipt in the Received log to fix it. Receiving stays on this page only — it doesn't change the order guide or the counts. Receipts are saved automatically on this device, like everything else in the app — they stay until you clear them below.</p>
 
         <div class="scan-panel" id="scanPanel">
           <h2>Scan an invoice</h2>
@@ -1178,10 +1186,11 @@
       // what will be cleared, and only the "Clear it" button in the
       // prompt runs the clear.
       var pendingClear = null;
-      function askClear(title, messageHtml, action) {
+      function askClear(title, messageHtml, action, confirmLabel) {
         pendingClear = action;
         document.getElementById("confirmTitle").textContent = title;
         document.getElementById("confirmMsg").innerHTML = messageHtml;
+        document.getElementById("confirmYes").textContent = confirmLabel || "Clear it";
         document.getElementById("confirmOverlay").classList.remove("hidden");
         document.getElementById("confirmCancel").focus();
       }
@@ -2243,21 +2252,158 @@
         toast(r.name + " recorded — received total is now " + fmt(recvTotalFor(r)) + (r.kind === "bib" ? (recvTotalFor(r) === 1 ? " gallon" : " gallons") : (r.kind === "hot" ? (recvTotalFor(r) === 1 ? " portion" : " portions") : ((r.kind === "units" || r.kind === "each") ? (recvTotalFor(r) === 1 ? " unit" : " units") : (recvTotalFor(r) === 1 ? " case" : " cases")))));
       }
 
-      function renderRecvLog() {
+      // Which recorded receipt is being edited, by index into recvLog.
+      // Session-only — never saved. Only one row edits at a time, and
+      // any re-render of the log that isn't opening the editor (recording
+      // another receipt, a scan, clearing, switching back to this tab)
+      // cancels an open edit.
+      var editingRecvIndex = null;
+
+      // Recorded-unit wording for a receipt kind: the editor's field
+      // label, and the singular/plural unit word for toasts and prompts.
+      function recvEditLabel(kind) {
+        if (kind === "units" || kind === "each") return "Units received";
+        if (kind === "hot") return "Portions received";
+        if (kind === "bib") return "Gallons received";
+        return "Cases received";
+      }
+      function recvUnitWord(kind, n) {
+        if (kind === "units" || kind === "each") return n === 1 ? "unit" : "units";
+        if (kind === "hot") return n === 1 ? "portion" : "portions";
+        if (kind === "bib") return n === 1 ? "gallon" : "gallons";
+        return caseWord(n);
+      }
+
+      function renderRecvLog(keepEditing) {
+        if (!keepEditing) editingRecvIndex = null;
+        if (editingRecvIndex !== null &&
+            (editingRecvIndex < 0 || editingRecvIndex >= recvLog.length)) {
+          editingRecvIndex = null;
+        }
         var wrap = document.getElementById("recvLogWrap");
         var box = document.getElementById("recvLog");
         wrap.classList.toggle("hidden", recvLog.length === 0);
-        box.innerHTML = recvLog.map(function (e) {
+        box.innerHTML = recvLog.map(function (e, idx) {
           var detail = e.desc;
           if (e.kind === "units" || e.kind === "each") detail += " = +" + fmt(e.delta) + (e.delta === 1 ? " unit" : " units");
           else if (e.kind === "hot") detail += " = +" + fmt(e.delta) + (e.delta === 1 ? " portion" : " portions");
           else if (e.kind === "bib") detail += " = +" + fmt(e.delta) + (e.delta === 1 ? " gallon" : " gallons");
           else if (e.kind !== "bib" && e.kind !== "cases") detail += " = +" + fmt(e.delta) + " " + caseWord(e.delta);
           detail += " · " + e.time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-          return '<div class="log-row"><div><div class="pname">' + esc(e.name) + '</div>' +
-            '<div class="ptargets">' + esc(detail) + '</div></div>' +
+          if (idx === editingRecvIndex) {
+            return '<div class="log-row"><div class="log-main"><div class="pname">' + esc(e.name) + '</div>' +
+              '<div class="ptargets">' + esc(detail) + '</div>' +
+              '<div class="field log-edit-field"><label for="recvEditInput">' + recvEditLabel(e.kind) + '</label>' +
+              '<input id="recvEditInput" type="number" inputmode="decimal" min="0" step="any" value="' + fmt(e.delta) + '" /></div>' +
+              '<div class="log-actions">' +
+              '<button type="button" class="btn primary sm log-save" data-idx="' + idx + '">Save</button>' +
+              '<button type="button" class="btn ghost sm log-cancel" data-idx="' + idx + '">Cancel</button>' +
+              '</div></div></div>';
+          }
+          return '<div class="log-row"><div class="log-main"><div class="pname">' + esc(e.name) + '</div>' +
+            '<div class="ptargets">' + esc(detail) + '</div>' +
+            '<div class="log-actions">' +
+            '<button type="button" class="btn ghost sm log-edit" data-idx="' + idx + '" aria-label="Edit receipt for ' + esc(e.name) + '">Edit</button>' +
+            '<button type="button" class="btn ghost sm log-remove" data-idx="' + idx + '" aria-label="Remove receipt for ' + esc(e.name) + '">Remove</button>' +
+            '</div></div>' +
             '<div class="need-badge"><span class="n">+' + fmt(e.delta) + '</span><span class="l">' + (e.kind === "bib" ? "Gallons in" : (e.kind === "hot" ? "Portions in" : ((e.kind === "units" || e.kind === "each") ? "Units in" : "Cases in"))) + '</span></div></div>';
         }).join("");
+
+        var editBtns = box.querySelectorAll(".log-edit");
+        for (var i = 0; i < editBtns.length; i++) {
+          editBtns[i].addEventListener("click", function (ev) {
+            // Starting an edit cancels any other open edit.
+            editingRecvIndex = parseInt(ev.currentTarget.getAttribute("data-idx"), 10);
+            renderRecvLog(true);
+            var input = document.getElementById("recvEditInput");
+            if (input) { input.focus(); input.select(); }
+          });
+        }
+        var removeBtns = box.querySelectorAll(".log-remove");
+        for (var j = 0; j < removeBtns.length; j++) {
+          removeBtns[j].addEventListener("click", function (ev) {
+            removeRecvEntry(parseInt(ev.currentTarget.getAttribute("data-idx"), 10));
+          });
+        }
+        var saveBtn = box.querySelector(".log-save");
+        if (saveBtn) {
+          saveBtn.addEventListener("click", function (ev) {
+            saveRecvEdit(parseInt(ev.currentTarget.getAttribute("data-idx"), 10));
+          });
+        }
+        var cancelBtn = box.querySelector(".log-cancel");
+        if (cancelBtn) {
+          cancelBtn.addEventListener("click", function () {
+            editingRecvIndex = null;
+            renderRecvLog();
+          });
+        }
+        var editInput = document.getElementById("recvEditInput");
+        if (editInput && editingRecvIndex !== null) {
+          editInput.addEventListener("keydown", function (ev) {
+            if (ev.key === "Enter") { ev.preventDefault(); saveRecvEdit(editingRecvIndex); }
+            else if (ev.key === "Escape") { editingRecvIndex = null; renderRecvLog(); }
+          });
+        }
+      }
+
+      // Fix a recorded receipt's amount in place. Totals everywhere
+      // (row badges, the received list, copy text) derive from recvLog,
+      // so updating the entry's delta is the whole correction.
+      function saveRecvEdit(idx) {
+        var entry = recvLog[idx];
+        if (!entry) { editingRecvIndex = null; renderRecvLog(); return; }
+        var input = document.getElementById("recvEditInput");
+        var v = input ? parseFloat(input.value) : NaN;
+        if (!(v > 0)) {
+          toast("Enter an amount above 0, or use Remove to delete this receipt");
+          if (input) input.focus();
+          return;
+        }
+        v = Math.round(v * 100) / 100;
+        if (!(v > 0)) {
+          toast("Enter an amount above 0, or use Remove to delete this receipt");
+          if (input) input.focus();
+          return;
+        }
+        entry.delta = v;
+        if (entry.desc) {
+          if (entry.desc.slice(-8) !== "· edited") entry.desc += " · edited";
+        } else {
+          entry.desc = "edited";
+        }
+        editingRecvIndex = null;
+        saveState();
+        renderRecvLog();
+        updateRecvSummary();
+        syncReceiveBar();
+        var item = findRecvItem(entry.pid);
+        if (item) refreshRecvRow(item);
+        var total = 0;
+        recvLog.forEach(function (e) { if (e.pid === entry.pid) total += e.delta; });
+        total = Math.round(total * 100) / 100;
+        toast(entry.name + " updated — received total is now " + fmt(total) + " " + recvUnitWord(entry.kind, total));
+      }
+
+      function removeRecvEntry(idx) {
+        var entry = recvLog[idx];
+        if (!entry) return;
+        var amount = "+" + fmt(entry.delta) + " " + recvUnitWord(entry.kind, entry.delta);
+        askClear("Remove this receipt?",
+          "This removes the recorded <b>" + esc(amount) + "</b> for <b>" + esc(entry.name) + "</b> from the received log and totals. This can't be undone.",
+          function () {
+            var i = recvLog.indexOf(entry);
+            if (i === -1) return;
+            recvLog.splice(i, 1);
+            editingRecvIndex = null;
+            saveState();
+            renderRecvLog();
+            updateRecvSummary();
+            syncReceiveBar();
+            var item = findRecvItem(entry.pid);
+            if (item) refreshRecvRow(item);
+            toast("Receipt removed");
+          }, "Remove");
       }
 
       function updateRecvSummary() {
