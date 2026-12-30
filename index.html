@@ -2259,8 +2259,9 @@
       // cancels an open edit.
       var editingRecvIndex = null;
 
-      // Recorded-unit wording for a receipt kind: the editor's field
-      // label, and the singular/plural unit word for toasts and prompts.
+      // Recorded-unit wording for a receipt kind: the singular/plural
+      // unit word for toasts, and the editor's field label when the
+      // product's receive spec is unavailable (see recvEditSpec).
       function recvEditLabel(kind) {
         if (kind === "units" || kind === "each") return "Units received";
         if (kind === "hot") return "Portions received";
@@ -2272,6 +2273,43 @@
         if (kind === "hot") return n === 1 ? "portion" : "portions";
         if (kind === "bib") return n === 1 ? "gallon" : "gallons";
         return caseWord(n);
+      }
+
+      // Editing is in the unit the delivery arrived in — boxes, whole
+      // BIBs, or cases — never in converted units, so fixing a receipt
+      // takes no conversion math. The spec says how to convert between
+      // that unit and the entry's recorded delta (delta = amount ×
+      // factor), plus the field label and singular/plural wording.
+      // Returns null when the product's receive spec is missing or
+      // lacks the conversion, and the editor then falls back to
+      // editing the recorded delta directly.
+      function recvEditSpec(entry) {
+        var item = findRecvItem(entry.pid);
+        if (entry.kind === "each" || entry.kind === "hot" || entry.kind === "units") {
+          if (item && typeof item.perBox === "number" && item.perBox > 0) {
+            return { factor: item.perBox, label: "Boxes received", one: "box", many: "boxes" };
+          }
+          return null;
+        }
+        if (entry.kind === "bib") {
+          if (item && typeof item.gal === "number" && item.gal > 0) {
+            return { factor: item.gal, label: "Whole BIBs received", one: "BIB", many: "BIBs" };
+          }
+          return null;
+        }
+        if (entry.kind === "supply" || entry.kind === "cases") {
+          // Delta is already in cases — no conversion needed.
+          return { factor: 1, label: "Cases received", one: "case", many: "cases" };
+        }
+        return null;
+      }
+      function recvEditWord(spec, n) { return n === 1 ? spec.one : spec.many; }
+      // The amount shown in the editor for an entry, rounded to 2
+      // decimals: boxes/BIBs/cases when a spec applies, otherwise the
+      // recorded delta itself.
+      function recvEditPrefill(entry, spec) {
+        var amount = spec ? entry.delta / spec.factor : entry.delta;
+        return Math.round(amount * 100) / 100;
       }
 
       function renderRecvLog(keepEditing) {
@@ -2291,10 +2329,11 @@
           else if (e.kind !== "bib" && e.kind !== "cases") detail += " = +" + fmt(e.delta) + " " + caseWord(e.delta);
           detail += " · " + e.time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
           if (idx === editingRecvIndex) {
+            var editSpec = recvEditSpec(e);
             return '<div class="log-row"><div class="log-main"><div class="pname">' + esc(e.name) + '</div>' +
               '<div class="ptargets">' + esc(detail) + '</div>' +
-              '<div class="field log-edit-field"><label for="recvEditInput">' + recvEditLabel(e.kind) + '</label>' +
-              '<input id="recvEditInput" type="number" inputmode="decimal" min="0" step="any" value="' + fmt(e.delta) + '" /></div>' +
+              '<div class="field log-edit-field"><label for="recvEditInput">' + (editSpec ? editSpec.label : recvEditLabel(e.kind)) + '</label>' +
+              '<input id="recvEditInput" type="number" inputmode="decimal" min="0" step="any" value="' + fmt(recvEditPrefill(e, editSpec)) + '" /></div>' +
               '<div class="log-actions">' +
               '<button type="button" class="btn primary sm log-save" data-idx="' + idx + '">Save</button>' +
               '<button type="button" class="btn ghost sm log-cancel" data-idx="' + idx + '">Cancel</button>' +
@@ -2347,14 +2386,25 @@
         }
       }
 
-      // Fix a recorded receipt's amount in place. Totals everywhere
-      // (row badges, the received list, copy text) derive from recvLog,
+      // Fix a recorded receipt's amount in place. The field is in
+      // boxes / whole BIBs / cases (see recvEditSpec) and converts
+      // back to the recorded delta on save. Totals everywhere (row
+      // badges, the received list, copy text) derive from recvLog,
       // so updating the entry's delta is the whole correction.
       function saveRecvEdit(idx) {
         var entry = recvLog[idx];
         if (!entry) { editingRecvIndex = null; renderRecvLog(); return; }
         var input = document.getElementById("recvEditInput");
         var v = input ? parseFloat(input.value) : NaN;
+        var spec = recvEditSpec(entry);
+        // No-change guard: saving the prefilled value untouched just
+        // closes the editor, so a rounded prefill (e.g. 1.17 boxes
+        // for a 14-unit entry) never rewrites the recorded amount.
+        if (v === recvEditPrefill(entry, spec)) {
+          editingRecvIndex = null;
+          renderRecvLog();
+          return;
+        }
         if (!(v > 0)) {
           toast("Enter an amount above 0, or use Remove to delete this receipt");
           if (input) input.focus();
@@ -2366,11 +2416,18 @@
           if (input) input.focus();
           return;
         }
-        entry.delta = v;
-        if (entry.desc) {
-          if (entry.desc.slice(-8) !== "· edited") entry.desc += " · edited";
+        if (spec) {
+          entry.delta = Math.round(v * spec.factor * 100) / 100;
+          // Rewrite the description to the new amount; the log detail
+          // line appends the converted "= +X units" from delta itself.
+          entry.desc = fmt(v) + " " + recvEditWord(spec, v) + " · edited";
         } else {
-          entry.desc = "edited";
+          entry.delta = v;
+          if (entry.desc) {
+            if (entry.desc.slice(-8) !== "· edited") entry.desc += " · edited";
+          } else {
+            entry.desc = "edited";
+          }
         }
         editingRecvIndex = null;
         saveState();
@@ -2388,7 +2445,13 @@
       function removeRecvEntry(idx) {
         var entry = recvLog[idx];
         if (!entry) return;
-        var amount = "+" + fmt(entry.delta) + " " + recvUnitWord(entry.kind, entry.delta);
+        // Name the amount the way it was received — boxes, BIBs, or
+        // cases — falling back to the recorded units only when the
+        // product's receive spec is unavailable.
+        var spec = recvEditSpec(entry);
+        var amount = spec
+          ? fmt(recvEditPrefill(entry, spec)) + " " + recvEditWord(spec, recvEditPrefill(entry, spec))
+          : "+" + fmt(entry.delta) + " " + recvUnitWord(entry.kind, entry.delta);
         askClear("Remove this receipt?",
           "This removes the recorded <b>" + esc(amount) + "</b> for <b>" + esc(entry.name) + "</b> from the received log and totals. This can't be undone.",
           function () {
