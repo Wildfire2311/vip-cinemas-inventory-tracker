@@ -522,6 +522,21 @@
       body.show-receivedlist #receivedListView { display: block; }
       body.show-receivedlist #countView { display: none; }
       body.show-receivedlist #receiveView { display: none; }
+
+      /* Shared order view (opened from a sent order link) — replaces the
+         whole app until "Open the inventory tracker" is tapped. */
+      #sharedOrderView { display: none; }
+      body.show-shared #sharedOrderView { display: block; }
+      body.show-shared header.top,
+      body.show-shared .tabs,
+      body.show-shared #countView,
+      body.show-shared #thursdayView,
+      body.show-shared #receiveView,
+      body.show-shared #orderView,
+      body.show-shared #countsListView,
+      body.show-shared #receivedListView,
+      body.show-shared .bar { display: none !important; }
+      #sharedOrderBody .check-row { cursor: pointer; }
       .order-cat { font-family: "Barlow Condensed", sans-serif; font-size: 20px; text-transform: uppercase; margin: 18px 0 6px; }
       table.order { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
       table.order td { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 16px; }
@@ -773,9 +788,11 @@
         <p class="check-hint">Tap the circle on the left to cross off an item once you've entered it. Tap again to undo. Amount for each item is on the right.</p>
         <div id="orderBody"></div>
         <div class="order-actions">
+          <button type="button" class="btn primary" id="sendOrderLink">Send order link</button>
           <button type="button" class="btn primary" id="copyOrder">Copy order</button>
           <button type="button" class="btn ghost" id="backToCount">Back to counting</button>
         </div>
+        <p class="check-hint">Send order link sends the whole order — every supplier, not just this tab — as a check-off list whoever places the order can open and tap items off as they order them.</p>
       </div>
 
       <div id="countsListView">
@@ -797,6 +814,16 @@
         <div class="order-actions">
           <button type="button" class="btn primary" id="copyReceived">Copy received</button>
           <button type="button" class="btn ghost" id="backFromReceived">Back to receiving</button>
+        </div>
+      </div>
+
+      <div id="sharedOrderView">
+        <h2 style="font-family:'Barlow Condensed',sans-serif;font-size:30px;text-transform:uppercase;margin:18px 0 0;">VIP Cinemas — order to place</h2>
+        <p class="sub" id="sharedOrderMeta"></p>
+        <p class="check-hint">Tap an item to cross it off once you've ordered it. Tap again to undo. Amount for each item is on the right. Your check-offs are saved on this device, so reopening this link keeps your place.</p>
+        <div id="sharedOrderBody"></div>
+        <div class="order-actions">
+          <button type="button" class="btn ghost" id="sharedOpenTracker">Open the inventory tracker</button>
         </div>
       </div>
     </div>
@@ -937,6 +964,13 @@
       var SUPPLIER_ORDER = ["Vistar", "ICEE", "Pepsi", "US Foods", "Other"];
       var guideSupplier = "Vistar";
       var recvSupplier = "Vistar";
+      // Shared-order link state. While a shared order is on screen the
+      // main app's saved state is never read or written (see saveState
+      // and the startup code at the bottom), so opening a sent link —
+      // on the recipient's phone or to test your own — can't touch
+      // anyone's counts.
+      var sharedActive = false;
+      var mainInitialized = false;
 
       // ---- On-device auto-save -------------------------------------------
       // Everything entered is saved to this device's localStorage the
@@ -950,6 +984,9 @@
       var recvHotMigrated = false;
       var recvBibMigrated = false;
       function saveState() {
+        // A shared order on screen never writes the main app state —
+        // not even via the pagehide/visibility auto-save.
+        if (sharedActive) return;
         sanitizeMode();
         try {
           if (!window.localStorage) return;
@@ -1228,7 +1265,10 @@
       }
 
       function esc(s) {
-        return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        // Quotes too: esc() output lands inside attributes (aria-labels,
+        // data-*) as well as text, and shared-order names come from a link.
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
       }
 
       function render() {
@@ -1492,6 +1532,71 @@
           try { document.execCommand("copy"); done(); }
           catch (e) { toast("Copy didn't work — screenshot the list instead"); }
           document.body.removeChild(ta);
+        }
+      });
+
+      // ---- Send order link ------------------------------------------------
+      // Packs the WHOLE order — every supplier, not just the tab on
+      // screen — into the link itself (#order=…), so whoever places the
+      // order opens the same check-off list. Nothing is uploaded; the
+      // numbers travel inside the link. The receiving side is at the
+      // bottom of this script (shared order view).
+      function sharedOrderPayload() {
+        sanitizeMode();
+        var sup = [];
+        SUPPLIER_ORDER.forEach(function (supplier) {
+          var items = [];
+          products.forEach(function (p) {
+            if (effSupplier(p) !== supplier) return;
+            var c = calc(p);
+            if (c.status !== "ok" || !(c.need > 0)) return;
+            items.push([p.cat, p.name, c.need,
+              c.cases ? c.cases : null,
+              (c.cases && p.opts.caseSize) ? p.opts.caseSize : null]);
+          });
+          if (items.length) sup.push({ s: supplier, items: items });
+        });
+        if (!sup.length) return null;
+        var now = new Date();
+        function pad(n) { return (n < 10 ? "0" : "") + n; }
+        return {
+          v: 1,
+          mode: modeLabel(),
+          date: now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()),
+          sup: sup
+        };
+      }
+      // JSON -> base64url, UTF-8 safe (names carry apostrophes today;
+      // this keeps any future accented name intact too).
+      function encodeSharedPayload(payload) {
+        var bytes = new TextEncoder().encode(JSON.stringify(payload));
+        var bin = "";
+        for (var i = 0; i < bytes.length; i += 8192) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        }
+        return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      }
+      document.getElementById("sendOrderLink").addEventListener("click", function () {
+        var payload = sharedOrderPayload();
+        if (!payload) {
+          toast("Nothing to order yet — enter Have counts first");
+          return;
+        }
+        var url = location.origin + location.pathname + "#order=" + encodeSharedPayload(payload);
+        function copyLink() {
+          copyTextToClipboard(url, "Order link copied — send it to whoever places the order");
+        }
+        if (navigator.share) {
+          navigator.share({
+            title: "VIP Cinemas order",
+            text: "VIP Cinemas order to place — open the link and check items off as you order them: " + url
+          }).catch(function (err) {
+            // Backing out of the share sheet is not a failure — only
+            // fall back to copying when sharing itself didn't work.
+            if (!err || err.name !== "AbortError") copyLink();
+          });
+        } else {
+          copyLink();
         }
       });
 
@@ -3601,19 +3706,181 @@
         });
       });
 
-      // Restore everything saved on this device, then render with it.
-      loadState();
-      window.addEventListener("pagehide", saveState);
-      document.addEventListener("visibilitychange", function () {
-        if (document.visibilityState === "hidden") saveState();
+      // ---- Shared order view (recipient side of Send order link) --------
+      // Opening a #order=… link shows the sent order as a check-off list
+      // instead of the app. Check-offs persist under their own
+      // localStorage key, keyed by a hash of the link's payload, so
+      // reopening the same link keeps progress. This view never reads
+      // or writes the main app state (vipCinemasInventory.v1): the main
+      // app isn't even initialised until "Open the inventory tracker"
+      // is tapped (or the link turns out to be invalid).
+      var sharedChecked = {};
+      var sharedStorageKey = null;
+      function sharedPayloadHash(str) {
+        var h = 5381;
+        for (var i = 0; i < str.length; i++) {
+          h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+        }
+        return h.toString(36);
+      }
+      function decodeSharedPayload(encoded) {
+        try {
+          var b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+          while (b64.length % 4) b64 += "=";
+          var bin = atob(b64);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return JSON.parse(new TextDecoder().decode(bytes));
+        } catch (err) {
+          return null;
+        }
+      }
+      function validSharedPayload(p) {
+        if (!p || p.v !== 1 || !Array.isArray(p.sup) || !p.sup.length) return false;
+        if (typeof p.mode !== "string" || !p.mode) return false;
+        if (typeof p.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(p.date)) return false;
+        for (var i = 0; i < p.sup.length; i++) {
+          var block = p.sup[i];
+          if (!block || typeof block.s !== "string" || !block.s) return false;
+          if (!Array.isArray(block.items) || !block.items.length) return false;
+          for (var j = 0; j < block.items.length; j++) {
+            var it = block.items[j];
+            if (!Array.isArray(it) || it.length < 3) return false;
+            if (typeof it[0] !== "string" || typeof it[1] !== "string" || !it[1]) return false;
+            if (typeof it[2] !== "number" || !isFinite(it[2]) || !(it[2] > 0)) return false;
+            if (it[3] !== null && it[3] !== undefined &&
+                (typeof it[3] !== "number" || !isFinite(it[3]) || !(it[3] > 0))) return false;
+            if (it[4] !== null && it[4] !== undefined &&
+                (typeof it[4] !== "number" || !isFinite(it[4]) || !(it[4] > 0))) return false;
+          }
+        }
+        return true;
+      }
+      function sharedDateLabel(iso) {
+        var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        var parts = iso.split("-");
+        var m = parseInt(parts[1], 10);
+        if (!(m >= 1 && m <= 12)) return iso;
+        return months[m - 1] + " " + parseInt(parts[2], 10) + ", " + parts[0];
+      }
+      function loadSharedChecked() {
+        sharedChecked = {};
+        try {
+          var raw = window.localStorage ? localStorage.getItem(sharedStorageKey) : null;
+          var data = raw ? JSON.parse(raw) : null;
+          if (data && typeof data === "object" && !Array.isArray(data)) {
+            Object.keys(data).forEach(function (k) { if (data[k]) sharedChecked[k] = true; });
+          }
+        } catch (err) { sharedChecked = {}; }
+      }
+      function saveSharedChecked() {
+        try {
+          if (window.localStorage && sharedStorageKey) {
+            localStorage.setItem(sharedStorageKey, JSON.stringify(sharedChecked));
+          }
+        } catch (err) { /* check-offs still work for this visit */ }
+      }
+      function renderSharedOrder(payload) {
+        document.getElementById("sharedOrderMeta").textContent =
+          "Stocking for: " + payload.mode + " · Sent " + sharedDateLabel(payload.date);
+        var html = "";
+        payload.sup.forEach(function (block, si) {
+          html += '<div class="order-sup">' + esc(block.s) + ' order</div>';
+          if (SUPPLIER_INFO[block.s]) {
+            html += '<p class="order-sup-note">' + esc(SUPPLIER_INFO[block.s]) + '</p>';
+          }
+          var lastCat = null;
+          block.items.forEach(function (it, ii) {
+            if (it[0] !== lastCat) {
+              if (lastCat !== null) html += "</div>";
+              lastCat = it[0];
+              html += '<div class="order-cat">' + esc(it[0]) + '</div><div class="check-list">';
+            }
+            var sub = it[3]
+              ? fmt(it[3]) + (it[3] === 1 ? " case" : " cases") + (it[4] ? " × " + fmt(it[4]) : "")
+              : "to order";
+            html += checkRowHtml(si + "-" + ii, it[1], fmt(it[2]), sub, sharedChecked);
+          });
+          if (lastCat !== null) html += "</div>";
+        });
+        var body = document.getElementById("sharedOrderBody");
+        body.innerHTML = html;
+        // The whole row toggles, not just the circle — and toggling
+        // writes only this shared order's own storage key, never the
+        // main app state (so bindCheckList, which saves main state,
+        // is deliberately not reused here).
+        var rows = body.querySelectorAll(".check-row");
+        for (var i = 0; i < rows.length; i++) {
+          rows[i].addEventListener("click", function (e) {
+            var row = e.currentTarget;
+            var btn = row.querySelector(".check-circle");
+            var key = btn.getAttribute("data-check-key");
+            if (sharedChecked[key]) delete sharedChecked[key];
+            else sharedChecked[key] = true;
+            saveSharedChecked();
+            var crossed = !!sharedChecked[key];
+            row.classList.toggle("is-crossed", crossed);
+            btn.setAttribute("aria-pressed", crossed ? "true" : "false");
+            btn.textContent = crossed ? "✓" : "";
+          });
+        }
+      }
+      // Returns true when a valid shared order is now on screen.
+      function tryShowSharedOrder() {
+        if (location.hash.indexOf("#order=") !== 0) return false;
+        var encoded = location.hash.slice("#order=".length);
+        var payload = encoded ? decodeSharedPayload(encoded) : null;
+        if (!validSharedPayload(payload)) return false;
+        sharedStorageKey = "vipSharedOrder." + sharedPayloadHash(encoded);
+        loadSharedChecked();
+        renderSharedOrder(payload);
+        sharedActive = true;
+        document.body.classList.add("show-shared");
+        window.scrollTo(0, 0);
+        return true;
+      }
+      function exitSharedOrder() {
+        sharedActive = false;
+        document.body.classList.remove("show-shared");
+        initMainApp();
+        setView("guide");
+      }
+      document.getElementById("sharedOpenTracker").addEventListener("click", function () {
+        try {
+          history.replaceState(null, "", location.pathname + location.search);
+        } catch (err) {
+          location.hash = "";
+        }
+        exitSharedOrder();
       });
-      render();
-      renderCount();
-      renderMonth();
-      renderRecv();
-      renderRecvLog();
-      updateRecvSummary();
-      if (countPeriod === "month") setPeriod("month");
+      // Pasting a sent link into an already-open app works too.
+      window.addEventListener("hashchange", function () {
+        if (tryShowSharedOrder()) return;
+        if (sharedActive) exitSharedOrder();
+      });
+
+      // Restore everything saved on this device, then render with it.
+      // Runs on a normal open, or when a shared-order recipient taps
+      // "Open the inventory tracker" — never while a shared order is
+      // being viewed, so the recipient's own data stays untouched.
+      function initMainApp() {
+        if (mainInitialized) return;
+        mainInitialized = true;
+        loadState();
+        window.addEventListener("pagehide", saveState);
+        document.addEventListener("visibilitychange", function () {
+          if (document.visibilityState === "hidden") saveState();
+        });
+        render();
+        renderCount();
+        renderMonth();
+        renderRecv();
+        renderRecvLog();
+        updateRecvSummary();
+        if (countPeriod === "month") setPeriod("month");
+      }
+      if (!tryShowSharedOrder()) initMainApp();
     </script>
     <script>
       // Installable-app plumbing: register the offline service worker so
