@@ -1537,44 +1537,59 @@
 
       // ---- Send order link ------------------------------------------------
       // Packs the WHOLE order — every supplier, not just the tab on
-      // screen — into the link itself (#order=…), so whoever places the
+      // screen — into the link itself (#o=…), so whoever places the
       // order opens the same check-off list. Nothing is uploaded; the
-      // numbers travel inside the link. The receiving side is at the
-      // bottom of this script (shared order view).
+      // numbers travel inside the link. The payload (v2) is just
+      // [productId, need] pairs — no names, categories, or suppliers,
+      // because the recipient's app already has the catalog — gzipped
+      // when the browser can, which keeps even a 60-item order's link
+      // a few hundred characters instead of several thousand. The
+      // receiving side is at the bottom of this script (shared order
+      // view); it still reads the old long #order=… (v1) links too.
       function sharedOrderPayload() {
         sanitizeMode();
-        var sup = [];
-        SUPPLIER_ORDER.forEach(function (supplier) {
-          var items = [];
-          products.forEach(function (p) {
-            if (effSupplier(p) !== supplier) return;
-            var c = calc(p);
-            if (c.status !== "ok" || !(c.need > 0)) return;
-            items.push([p.cat, p.name, c.need,
-              c.cases ? c.cases : null,
-              (c.cases && p.opts.caseSize) ? p.opts.caseSize : null]);
-          });
-          if (items.length) sup.push({ s: supplier, items: items });
+        var items = [];
+        products.forEach(function (p) {
+          var c = calc(p);
+          if (c.status !== "ok" || !(c.need > 0)) return;
+          items.push([p.id, c.need]);
         });
-        if (!sup.length) return null;
+        if (!items.length) return null;
         var now = new Date();
         function pad(n) { return (n < 10 ? "0" : "") + n; }
         return {
-          v: 1,
-          mode: modeLabel(),
-          date: now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()),
-          sup: sup
+          v: 2,
+          m: { busy: "B", average: "A", slow: "S" }[state.mode],
+          d: now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()),
+          i: items
         };
       }
-      // JSON -> base64url, UTF-8 safe (names carry apostrophes today;
-      // this keeps any future accented name intact too).
-      function encodeSharedPayload(payload) {
-        var bytes = new TextEncoder().encode(JSON.stringify(payload));
+      function bytesToBase64Url(bytes) {
         var bin = "";
         for (var i = 0; i < bytes.length; i += 8192) {
           bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
         }
         return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      }
+      // Payload -> the text after "#o=": "g" + base64url(gzip(JSON))
+      // when CompressionStream is available, else "j" +
+      // base64url(plain JSON). Resolves either way — a compression
+      // failure falls back to the plain form, never a dead button.
+      function encodeSharedPayload(payload) {
+        var jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+        var plain = "j" + bytesToBase64Url(jsonBytes);
+        if (typeof CompressionStream === "undefined") return Promise.resolve(plain);
+        try {
+          var stream = new CompressionStream("gzip");
+          var writer = stream.writable.getWriter();
+          writer.write(jsonBytes).catch(function () { /* read side reports it */ });
+          writer.close().catch(function () { /* read side reports it */ });
+          return new Response(stream.readable).arrayBuffer().then(function (buf) {
+            return "g" + bytesToBase64Url(new Uint8Array(buf));
+          }, function () { return plain; });
+        } catch (err) {
+          return Promise.resolve(plain);
+        }
       }
       document.getElementById("sendOrderLink").addEventListener("click", function () {
         var payload = sharedOrderPayload();
@@ -1582,22 +1597,24 @@
           toast("Nothing to order yet — enter Have counts first");
           return;
         }
-        var url = location.origin + location.pathname + "#order=" + encodeSharedPayload(payload);
-        function copyLink() {
-          copyTextToClipboard(url, "Order link copied — send it to whoever places the order");
-        }
-        if (navigator.share) {
-          navigator.share({
-            title: "VIP Cinemas order",
-            text: "VIP Cinemas order to place — open the link and check items off as you order them: " + url
-          }).catch(function (err) {
-            // Backing out of the share sheet is not a failure — only
-            // fall back to copying when sharing itself didn't work.
-            if (!err || err.name !== "AbortError") copyLink();
-          });
-        } else {
-          copyLink();
-        }
+        encodeSharedPayload(payload).then(function (encoded) {
+          var url = location.origin + location.pathname + "#o=" + encoded;
+          function copyLink() {
+            copyTextToClipboard(url, "Order link copied — send it to whoever places the order");
+          }
+          if (navigator.share) {
+            navigator.share({
+              title: "VIP Cinemas order",
+              text: "VIP Cinemas order to place — open the link and check items off as you order them: " + url
+            }).catch(function (err) {
+              // Backing out of the share sheet is not a failure — only
+              // fall back to copying when sharing itself didn't work.
+              if (!err || err.name !== "AbortError") copyLink();
+            });
+          } else {
+            copyLink();
+          }
+        });
       });
 
       // ---- Thursday count sheet -------------------------------------------
@@ -3707,7 +3724,8 @@
       });
 
       // ---- Shared order view (recipient side of Send order link) --------
-      // Opening a #order=… link shows the sent order as a check-off list
+      // Opening a sent link — the compact #o=… (v2) or an older long
+      // #order=… (v1) — shows the sent order as a check-off list
       // instead of the app. Check-offs persist under their own
       // localStorage key, keyed by a hash of the link's payload, so
       // reopening the same link keeps progress. This view never reads
@@ -3723,17 +3741,98 @@
         }
         return h.toString(36);
       }
-      function decodeSharedPayload(encoded) {
+      function base64UrlToBytes(encoded) {
         try {
           var b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
           while (b64.length % 4) b64 += "=";
           var bin = atob(b64);
           var bytes = new Uint8Array(bin.length);
           for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return bytes;
+        } catch (err) {
+          return null;
+        }
+      }
+      // Legacy v1 (#order=…): base64url JSON carrying full names.
+      function decodeSharedPayload(encoded) {
+        var bytes = base64UrlToBytes(encoded);
+        if (!bytes) return null;
+        try {
           return JSON.parse(new TextDecoder().decode(bytes));
         } catch (err) {
           return null;
         }
+      }
+      // Compact v2 (#o=…): "g" + base64url(gzip(JSON)) or "j" +
+      // base64url(plain JSON). Resolves to the parsed payload, or
+      // null when anything about it doesn't check out.
+      function decodeSharedV2(encoded) {
+        var kind = encoded.charAt(0);
+        var bytes = base64UrlToBytes(encoded.slice(1));
+        if (!bytes || (kind !== "g" && kind !== "j")) return Promise.resolve(null);
+        if (kind === "j") {
+          try {
+            return Promise.resolve(JSON.parse(new TextDecoder().decode(bytes)));
+          } catch (err) {
+            return Promise.resolve(null);
+          }
+        }
+        if (typeof DecompressionStream === "undefined") return Promise.resolve(null);
+        try {
+          var stream = new DecompressionStream("gzip");
+          var writer = stream.writable.getWriter();
+          writer.write(bytes).catch(function () { /* read side reports it */ });
+          writer.close().catch(function () { /* read side reports it */ });
+          return new Response(stream.readable).arrayBuffer().then(function (buf) {
+            try {
+              return JSON.parse(new TextDecoder().decode(new Uint8Array(buf)));
+            } catch (err) {
+              return null;
+            }
+          }, function () { return null; });
+        } catch (err) {
+          return Promise.resolve(null);
+        }
+      }
+      // A v2 payload carries only [productId, need] pairs, so rebuild
+      // the full order from this app's own catalog — grouped by
+      // supplier (SUPPLIER_ORDER), then category in catalog order —
+      // in the same shape a v1 payload arrives in, so both render
+      // through renderSharedOrder identically. Unknown product ids
+      // (a link from a newer catalog) are skipped; a payload with
+      // nothing recognisable in it is invalid.
+      function sharedPayloadFromV2(p) {
+        if (!p || p.v !== 2 || !Array.isArray(p.i) || !p.i.length) return null;
+        var mode = { B: "Busy", A: "Average", S: "Slow" }[p.m];
+        if (!mode) return null;
+        if (typeof p.d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(p.d)) return null;
+        var byId = {};
+        products.forEach(function (prod, idx) { byId[prod.id] = { p: prod, idx: idx }; });
+        var resolved = [];
+        p.i.forEach(function (it) {
+          if (!Array.isArray(it) || typeof it[0] !== "string") return;
+          if (typeof it[1] !== "number" || !isFinite(it[1]) || !(it[1] > 0)) return;
+          var found = byId[it[0]];
+          if (!found) return;
+          resolved.push({ p: found.p, idx: found.idx, need: it[1] });
+        });
+        if (!resolved.length) return null;
+        resolved.sort(function (a, b) { return a.idx - b.idx; });
+        var sup = [];
+        SUPPLIER_ORDER.forEach(function (supplier) {
+          var items = [];
+          CATS.forEach(function (cat) {
+            resolved.forEach(function (x) {
+              if (effSupplier(x.p) !== supplier || x.p.cat !== cat.name) return;
+              var caseSize = (x.p.opts && x.p.opts.caseSize > 1) ? x.p.opts.caseSize : null;
+              items.push([x.p.cat, x.p.name, x.need,
+                caseSize ? x.need / caseSize : null, caseSize]);
+            });
+          });
+          if (items.length) sup.push({ s: supplier, items: items });
+        });
+        if (!sup.length) return null;
+        return { mode: mode, date: p.d, sup: sup };
       }
       function validSharedPayload(p) {
         if (!p || p.v !== 1 || !Array.isArray(p.sup) || !p.sup.length) return false;
@@ -3826,19 +3925,43 @@
           });
         }
       }
-      // Returns true when a valid shared order is now on screen.
+      // Resolves true when a valid shared order is now on screen,
+      // false when the hash isn't a (valid) shared order, and null
+      // when a newer hash superseded this attempt while a v2 payload
+      // was still decompressing — the newer attempt decides instead.
+      // The main app is not initialised until this settles false, so
+      // a recipient's saved counts are never even read.
+      var sharedAttemptSeq = 0;
       function tryShowSharedOrder() {
-        if (location.hash.indexOf("#order=") !== 0) return false;
-        var encoded = location.hash.slice("#order=".length);
-        var payload = encoded ? decodeSharedPayload(encoded) : null;
-        if (!validSharedPayload(payload)) return false;
-        sharedStorageKey = "vipSharedOrder." + sharedPayloadHash(encoded);
-        loadSharedChecked();
-        renderSharedOrder(payload);
-        sharedActive = true;
-        document.body.classList.add("show-shared");
-        window.scrollTo(0, 0);
-        return true;
+        var attempt = ++sharedAttemptSeq;
+        var hash = location.hash;
+        var encoded = null;
+        var decodePromise;
+        if (hash.indexOf("#order=") === 0) {
+          encoded = hash.slice("#order=".length);
+          var v1 = encoded ? decodeSharedPayload(encoded) : null;
+          decodePromise = Promise.resolve(validSharedPayload(v1) ? v1 : null);
+        } else if (hash.indexOf("#o=") === 0) {
+          encoded = hash.slice("#o=".length);
+          decodePromise = encoded
+            ? decodeSharedV2(encoded).then(sharedPayloadFromV2)
+            : Promise.resolve(null);
+        } else {
+          return Promise.resolve(false);
+        }
+        return decodePromise.then(function (payload) {
+          if (attempt !== sharedAttemptSeq) return null;
+          if (!payload) return false;
+          sharedStorageKey = "vipSharedOrder." + sharedPayloadHash(encoded);
+          loadSharedChecked();
+          renderSharedOrder(payload);
+          sharedActive = true;
+          document.body.classList.add("show-shared");
+          window.scrollTo(0, 0);
+          return true;
+        }, function () {
+          return attempt === sharedAttemptSeq ? false : null;
+        });
       }
       function exitSharedOrder() {
         sharedActive = false;
@@ -3856,8 +3979,11 @@
       });
       // Pasting a sent link into an already-open app works too.
       window.addEventListener("hashchange", function () {
-        if (tryShowSharedOrder()) return;
-        if (sharedActive) exitSharedOrder();
+        tryShowSharedOrder().then(function (shown) {
+          if (shown !== false) return;
+          if (sharedActive) exitSharedOrder();
+          else initMainApp();
+        });
       });
 
       // Restore everything saved on this device, then render with it.
@@ -3880,7 +4006,9 @@
         updateRecvSummary();
         if (countPeriod === "month") setPeriod("month");
       }
-      if (!tryShowSharedOrder()) initMainApp();
+      tryShowSharedOrder().then(function (shown) {
+        if (shown === false) initMainApp();
+      });
     </script>
     <script>
       // Installable-app plumbing: register the offline service worker so
